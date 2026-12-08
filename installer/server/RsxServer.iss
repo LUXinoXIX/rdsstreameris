@@ -77,7 +77,7 @@ var
   CoreModePage: TInputOptionWizardPage;
   WslPage: TInputQueryWizardPage;
   ExternalPage: TInputQueryWizardPage;
-  Prereq: TStringList;
+  Prereq: TArrayOfString;
   NeedsReboot: Boolean;
   InstallErrors: String;
 
@@ -92,9 +92,16 @@ begin
 end;
 
 function PrereqValue(const Key: String): String;
+var
+  I: Integer;
 begin
   Result := '';
-  if Prereq <> nil then Result := Prereq.Values[Key];
+  for I := 0 to GetArrayLength(Prereq) - 1 do
+    if Pos(Key + '=', Prereq[I]) = 1 then
+    begin
+      Result := Copy(Prereq[I], Length(Key) + 2, Length(Prereq[I]));
+      Exit;
+    end;
 end;
 
 function ComputerFqdn(): String;
@@ -123,17 +130,13 @@ procedure RunPrereqCheck();
 var
   OutFile: String;
   Code: Integer;
-  Lines: TArrayOfString;
-  I: Integer;
 begin
-  Prereq := TStringList.Create;
+  SetArrayLength(Prereq, 0);
   ExtractTemporaryFile('check-prereqs.ps1');
   OutFile := ExpandConstant('{tmp}\prereq.txt');
   Exec(Psh(), '-NoProfile -ExecutionPolicy Bypass -File "' + ExpandConstant('{tmp}\check-prereqs.ps1') + '" -Out "' + OutFile + '"',
     '', SW_HIDE, ewWaitUntilTerminated, Code);
-  if LoadStringsFromFile(OutFile, Lines) then
-    for I := 0 to GetArrayLength(Lines) - 1 do
-      Prereq.Add(Lines[I]);
+  if not LoadStringsFromFile(OutFile, Prereq) then SetArrayLength(Prereq, 0);
 end;
 
 function PrereqReport(): String;
@@ -452,7 +455,3 @@ begin
   end;
 end;
 
-procedure DeinitializeSetup();
-begin
-  if Prereq <> nil then Prereq.Free;
-end;
