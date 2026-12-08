@@ -1,0 +1,21 @@
+bin/
+obj/
+node_modules/
+dist/
+out/
+artifacts/
+*.user
+.vs/
+.vscode/
+src/Rsx.Portal/wwwroot/
+src/Rsx.Portal/data/
+*.db
+*.db-shm
+*.db-wal
+# Screenshoty a snímky obrazovky od používateľov nikdy necommitovať
+*.png
+*.jpg
+*.jpeg
+*.gif
+*.bmp
+installer/build/

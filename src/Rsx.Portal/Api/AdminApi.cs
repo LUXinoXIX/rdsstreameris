@@ -1,0 +1,196 @@
+using System.Net;
+using System.Security.Claims;
+using System.Text.RegularExpressions;
+using Microsoft.Extensions.Options;
+using Rsx.Portal.Apps;
+using Rsx.Portal.Auth;
+using Rsx.Portal.Data;
+using Rsx.Portal.Guac;
+using Rsx.Portal.Infrastructure;
+
+namespace Rsx.Portal.Api;
+
+public sealed record SettingsUpdate(PortalSettings Settings, string? RadiusSecret);
+public sealed record RadiusTest(string Username, string Code);
+
+public static partial class AdminApi
+{
+    [GeneratedRegex("^[a-z0-9][a-z0-9-]{0,62}$")]
+    private static partial Regex IdRegex();
+
+    [GeneratedRegex("^#[0-9a-fA-F]{6}$")]
+    private static partial Regex ColorRegex();
+
+    public static void MapAdminApi(this WebApplication app)
+    {
+        var admin = app.MapGroup("/api/admin").RequireAuthorization("admin");
+
+        // ---------- Aplikácie ----------
+        admin.MapGet("/apps", (PortalDb db) => Results.Ok(db.GetApps()));
+
+        admin.MapPut("/apps/{id}", (string id, AppDefinition input, PortalDb db, RemoteAppPublisher publisher, IOptions<PortalOptions> o, ClaimsPrincipal u, HttpContext http) =>
+        {
+            input.Id = id.ToLowerInvariant();
+            if (!IdRegex().IsMatch(input.Id)) return Results.BadRequest(new { message = "ID smie obsahovať len malé písmená, čísla a pomlčku." });
+            if (string.IsNullOrWhiteSpace(input.Name)) return Results.BadRequest(new { message = "Zadajte názov aplikácie." });
+            if (string.IsNullOrWhiteSpace(input.ExePath)) return Results.BadRequest(new { message = "Zadajte cestu k programu (.exe) na serveri." });
+            input.Alias = AliasRules.Normalize(string.IsNullOrWhiteSpace(input.Alias) ? Regex.Replace(input.Name, "[^A-Za-z0-9]", "") : input.Alias, o.Value.AliasPrefix);
+            if (!AliasRules.IsValid(input.Alias, o.Value.AliasPrefix)) return Results.BadRequest(new { message = $"Alias smie obsahovať len písmená, čísla a _ a musí začínať {o.Value.AliasPrefix}." });
+            if (input.Icon is { Length: > 350_000 }) return Results.BadRequest(new { message = "Ikona je príliš veľká (max. 256 kB)." });
+            if (input.Icon != null && !input.Icon.StartsWith("data:image/", StringComparison.Ordinal)) input.Icon = null;
+            if (db.GetApps().Any(a => a.Id != input.Id && string.Equals(a.Alias, input.Alias, StringComparison.OrdinalIgnoreCase)))
+                return Results.BadRequest(new { message = "Tento alias už používa iná aplikácia." });
+
+            var old = db.GetApp(input.Id);
+            db.SaveApp(input);
+            string? warning = null;
+            if (old != null && !string.Equals(old.Alias, input.Alias, StringComparison.OrdinalIgnoreCase)) publisher.Unpublish(old.Alias);
+            warning = publisher.Publish(input);
+            db.Audit(u.Identity!.Name, AuthService.ClientIp(http), old == null ? "admin.app_created" : "admin.app_updated", input.Name);
+            return Results.Ok(new { app = input, warning, published = publisher.Enabled && warning == null });
+        });
+
+        admin.MapDelete("/apps/{id}", (string id, PortalDb db, RemoteAppPublisher publisher, ClaimsPrincipal u, HttpContext http) =>
+        {
+            var a = db.GetApp(id);
+            if (a == null) return Results.NotFound();
+            db.DeleteApp(id);
+            publisher.Unpublish(a.Alias);
+            db.Audit(u.Identity!.Name, AuthService.ClientIp(http), "admin.app_deleted", a.Name);
+            return Results.Ok();
+        });
+
+        // ---------- Nastavenia (prihlásenie a MFA, systém, vzhľad) ----------
+        admin.MapGet("/settings", (PortalDb db) =>
+        {
+            var s = db.GetSettings();
+            var hasSecret = s.Mfa.Radius.SecretProtected != null;
+            s.Mfa.Radius.SecretProtected = null; // tajomstvo sa nikdy nevracia
+            return Results.Ok(new { settings = s, radiusSecretSet = hasSecret });
+        });
+
+        admin.MapPut("/settings", (SettingsUpdate upd, PortalDb db, AuthService auth, ClaimsPrincipal u, HttpContext http) =>
+        {
+            var current = db.GetSettings();
+            var s = upd.Settings;
+            if (!ColorRegex().IsMatch(s.Branding.AccentColor)) return Results.BadRequest(new { message = "Farba musí byť v tvare #RRGGBB." });
+            if (string.IsNullOrWhiteSpace(s.Branding.PortalName)) return Results.BadRequest(new { message = "Zadajte názov portálu." });
+            foreach (var n in s.Mfa.InternalNetworks.Where(n => !string.IsNullOrWhiteSpace(n)))
+            {
+                var cidr = n.Contains('/') ? n.Trim() : n.Trim() + "/32";
+                if (!IPNetwork.TryParse(cidr, out _)) return Results.BadRequest(new { message = $"Neplatný rozsah siete: {n}" });
+            }
+            s.Mfa.InternalNetworks = s.Mfa.InternalNetworks.Where(n => !string.IsNullOrWhiteSpace(n)).Select(n => n.Trim()).ToList();
+            if (string.IsNullOrWhiteSpace(s.System.RdpHost)) return Results.BadRequest(new { message = "Zadajte RDP server." });
+            if (s.Mfa.Mode == MfaMode.Radius && string.IsNullOrWhiteSpace(s.Mfa.Radius.Server)) return Results.BadRequest(new { message = "Zadajte RADIUS server." });
+
+            s.Mfa.Radius.SecretProtected = string.IsNullOrEmpty(upd.RadiusSecret) ? current.Mfa.Radius.SecretProtected : auth.ProtectSecret(upd.RadiusSecret);
+            if (s.Mfa.Mode == MfaMode.Radius && s.Mfa.Radius.SecretProtected == null) return Results.BadRequest(new { message = "Zadajte zdieľané tajomstvo RADIUS." });
+            s.Branding.AssetVersion = current.Branding.AssetVersion;
+            db.SaveSettings(s);
+            if (current.Mfa.Mode != s.Mfa.Mode)
+                db.Audit(u.Identity!.Name, AuthService.ClientIp(http), "admin.mfa_mode_changed", $"{current.Mfa.Mode} → {s.Mfa.Mode}");
+            db.Audit(u.Identity!.Name, AuthService.ClientIp(http), "admin.settings_saved");
+            return Results.Ok();
+        });
+
+        // ---------- Branding ----------
+        admin.MapPost("/branding/{kind}", async (string kind, HttpRequest req, PortalDb db, ClaimsPrincipal u) =>
+        {
+            if (!PortalApi.AssetKinds.Contains(kind)) return Results.NotFound();
+            var form = await req.ReadFormAsync();
+            var file = form.Files.FirstOrDefault();
+            if (file == null || file.Length == 0) return Results.BadRequest(new { message = "Vyberte súbor." });
+            if (file.Length > 1024 * 1024) return Results.BadRequest(new { message = "Súbor je väčší ako 1 MB." });
+            using var ms = new MemoryStream();
+            await file.CopyToAsync(ms);
+            var data = ms.ToArray();
+            var mime = DetectImage(data);
+            if (mime == null) return Results.BadRequest(new { message = "Podporované sú PNG, JPG, SVG, ICO a WebP." });
+            db.SaveAsset(kind, mime, data);
+            BumpAssetVersion(db);
+            db.Audit(u.Identity!.Name, null, "admin.branding_uploaded", kind);
+            return Results.Ok();
+        }).DisableAntiforgery();
+
+        admin.MapDelete("/branding/{kind}", (string kind, PortalDb db) =>
+        {
+            db.DeleteAsset(kind);
+            BumpAssetVersion(db);
+            return Results.Ok();
+        });
+
+        // ---------- Relácie, audit, MFA ----------
+        admin.MapGet("/sessions", (TunnelRegistry reg) => Results.Ok(reg.List().Select(t => new { t.Id, t.Username, t.AppName, t.ClientIp, t.Started })));
+        admin.MapDelete("/sessions/{id}", (string id, TunnelRegistry reg, PortalDb db, ClaimsPrincipal u) =>
+        {
+            var ok = reg.Kill(id);
+            if (ok) db.Audit(u.Identity!.Name, null, "admin.session_disconnected", id);
+            return ok ? Results.Ok() : Results.NotFound();
+        });
+
+        admin.MapGet("/audit", (PortalDb db, string? search, int? limit) => Results.Ok(db.GetAudit(Math.Clamp(limit ?? 300, 1, 2000), search)));
+
+        admin.MapGet("/mfa", (PortalDb db) => Results.Ok(db.ListMfa().Select(m => new { m.Username, m.EnrolledAt, m.LockedUntil })));
+        admin.MapDelete("/mfa/{username}", (string username, PortalDb db, ClaimsPrincipal u) =>
+        {
+            db.DeleteMfa(username);
+            db.Audit(u.Identity!.Name, null, "admin.mfa_reset", username);
+            return Results.Ok();
+        });
+
+        // ---------- Stav a testy ----------
+        admin.MapGet("/status", async (PortalDb db, CredentialVault vault, TunnelRegistry reg, RemoteAppPublisher pub, DataPaths paths, IOptions<PortalOptions> o, CancellationToken ct) =>
+        {
+            var sys = db.GetSettings().System;
+            return Results.Ok(new
+            {
+                version = typeof(AdminApi).Assembly.GetName().Version?.ToString(3),
+                guacd = await GuacdWatchdog.ProbeAsync(sys.GuacdHost, sys.GuacdPort, ct),
+                guacdEndpoint = $"{sys.GuacdHost}:{sys.GuacdPort}",
+                rdp = await GuacdWatchdog.ProbeAsync(sys.RdpHost, sys.RdpPort, ct),
+                rdpEndpoint = $"{sys.RdpHost}:{sys.RdpPort}",
+                loggedInUsers = vault.Count,
+                activeConnections = reg.List().Count,
+                remoteAppPublishing = pub.Enabled,
+                publishedAliases = pub.ListOwn(),
+                authProvider = o.Value.AuthProvider,
+                adminGroups = o.Value.AdminGroups,
+                dataDir = paths.DataDir,
+                os = Environment.OSVersion.VersionString,
+            });
+        });
+
+        admin.MapPost("/test/radius", async (RadiusTest t, PortalDb db, AuthService auth, CancellationToken ct) =>
+        {
+            var r = await auth.TestRadiusAsync(db.GetSettings().Mfa.Radius, t.Username, t.Code, ct);
+            return Results.Ok(new { result = r.ToString() });
+        });
+
+        admin.MapPost("/backup", (PortalDb db, DataPaths paths, ClaimsPrincipal u) =>
+        {
+            var file = db.Backup(paths.BackupDir);
+            db.Audit(u.Identity!.Name, null, "admin.backup", file);
+            return Results.Ok(new { file });
+        });
+    }
+
+    private static void BumpAssetVersion(PortalDb db)
+    {
+        var s = db.GetSettings();
+        s.Branding.AssetVersion = DateTimeOffset.UtcNow.ToUnixTimeSeconds();
+        db.SaveSettings(s);
+    }
+
+    internal static string? DetectImage(byte[] d)
+    {
+        if (d.Length > 8 && d[0] == 0x89 && d[1] == 0x50 && d[2] == 0x4E && d[3] == 0x47) return "image/png";
+        if (d.Length > 3 && d[0] == 0xFF && d[1] == 0xD8 && d[2] == 0xFF) return "image/jpeg";
+        if (d.Length > 4 && d[0] == 0 && d[1] == 0 && d[2] == 1 && d[3] == 0) return "image/x-icon";
+        if (d.Length > 12 && d[0] == 'R' && d[1] == 'I' && d[2] == 'F' && d[3] == 'F' && d[8] == 'W' && d[9] == 'E' && d[10] == 'B' && d[11] == 'P') return "image/webp";
+        var head = System.Text.Encoding.UTF8.GetString(d, 0, Math.Min(d.Length, 512)).TrimStart('﻿', ' ', '\r', '\n', '\t');
+        if (head.StartsWith("<svg", StringComparison.OrdinalIgnoreCase) || (head.StartsWith("<?xml", StringComparison.OrdinalIgnoreCase) && head.Contains("<svg", StringComparison.OrdinalIgnoreCase)))
+            return "image/svg+xml";
+        return null;
+    }
+}

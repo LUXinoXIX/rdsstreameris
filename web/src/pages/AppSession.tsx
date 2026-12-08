@@ -1,0 +1,327 @@
+import { useCallback, useEffect, useRef, useState } from 'react';
+import { useParams } from 'react-router-dom';
+import Guacamole from 'guacamole-common-js';
+import { api, type PrintMode } from '../lib/api';
+import { useBranding } from '../lib/branding';
+import { downloadBlob, printViaAgent } from '../lib/printAgent';
+import { AppIcon } from './Home';
+
+interface AppInfo {
+  id: string;
+  name: string;
+  icon?: string;
+  printing: PrintMode;
+  clipboardCopy: boolean;
+  clipboardPaste: boolean;
+  upload: boolean;
+  download: boolean;
+  drive: boolean;
+  native: boolean;
+}
+
+type Phase = 'checking' | 'confirm' | 'connecting' | 'connected' | 'disconnected' | 'error';
+
+const ERRORS: Record<number, string> = {
+  0x0201: 'Server je preťažený. Skúste to o chvíľu.',
+  0x0202: 'Server neodpovedá (časový limit).',
+  0x0203: 'Spojenie so serverom aplikácií zlyhalo.',
+  0x0205: 'Relácia sa používa inde.',
+  0x0207: 'Streamovací server (guacd) nie je dostupný. Kontaktujte správcu.',
+  0x0208: 'Server aplikácií nie je dostupný.',
+  0x0209: 'Relácia bola prevzatá iným pripojením.',
+  0x020A: 'Relácia vypršala pre nečinnosť.',
+  0x020B: 'Relácia bola ukončená na serveri.',
+  0x0301: 'Server aplikácií odmietol prihlásenie. Skontrolujte heslo alebo oprávnenie na vzdialenú plochu.',
+  0x0303: 'Spojenie bolo ukončené správcom.',
+  0x0308: 'Spojenie vypršalo.',
+  0x031D: 'Príliš veľa súčasných pripojení.',
+};
+
+const FAILSAFE_CAD = [0xffe3, 0xffe9, 0xffff]; // Ctrl, Alt, Delete
+
+export default function AppSession() {
+  const { id } = useParams();
+  const { config } = useBranding();
+  const [app, setApp] = useState<AppInfo | null>(null);
+  const [phase, setPhase] = useState<Phase>('checking');
+  const [message, setMessage] = useState<string>('');
+  const [otherClient, setOtherClient] = useState<string | null>(null);
+  const [toast, setToast] = useState<string | null>(null);
+  const [fullscreen, setFullscreen] = useState(false);
+  const [dragOver, setDragOver] = useState(false);
+  const containerRef = useRef<HTMLDivElement>(null);
+  const clientRef = useRef<any>(null);
+  const fsRef = useRef<any>(null);
+  const keyboardRef = useRef<any>(null);
+  const lastClipboard = useRef<string>('');
+  const fileInput = useRef<HTMLInputElement>(null);
+  const [attempt, setAttempt] = useState(0);
+  const start = () => { setMessage(''); setPhase('connecting'); setAttempt((a) => a + 1); };
+
+  const showToast = (t: string) => { setToast(t); window.setTimeout(() => setToast(null), 6000); };
+
+  // 1) Načítaj aplikáciu a skontroluj, či používateľ nemá reláciu v inom klientovi.
+  useEffect(() => {
+    if (!id) return;
+    (async () => {
+      try {
+        const a = await api.get<AppInfo>(`/api/apps/${encodeURIComponent(id)}`);
+        setApp(a);
+        document.title = a.name;
+        if (a.native) { location.href = `/api/apps/${encodeURIComponent(a.id)}/rdp`; return; }
+        const st = await api.get<{ activeElsewhere: boolean; clientName?: string }>('/api/session-status').catch(() => null);
+        if (st?.activeElsewhere) { setOtherClient(st.clientName ?? 'iný klient'); setPhase('confirm'); }
+        else start();
+      } catch (e) {
+        setPhase('error');
+        setMessage(e instanceof Error ? e.message : 'Aplikácia nie je dostupná.');
+      }
+    })();
+  }, [id]);
+
+  const handlePdf = useCallback(async (blob: Blob, filename: string) => {
+    if (!app) return;
+    if (app.printing === 'Agent' && config) {
+      if (await printViaAgent(config.printAgentPort, blob, filename)) { showToast('Dokument bol odoslaný na lokálnu tlačiareň.'); return; }
+      showToast('Tlačový agent nie je dostupný – dokument sa stiahol ako PDF.');
+    } else {
+      showToast('Dokument na tlač sa stiahol ako PDF.');
+    }
+    downloadBlob(blob, filename);
+  }, [app, config]);
+  const handlePdfRef = useRef(handlePdf);
+  handlePdfRef.current = handlePdf;
+
+  // 2) Pripojenie cez Guacamole klienta.
+  useEffect(() => {
+    if (attempt === 0 || !app || !containerRef.current) return;
+    const container = containerRef.current;
+    const tunnel = new Guacamole.WebSocketTunnel('/api/tunnel');
+    const client = new Guacamole.Client(tunnel);
+    clientRef.current = client;
+    const display = client.getDisplay();
+    const el: HTMLElement = display.getElement();
+    container.innerHTML = '';
+    container.appendChild(el);
+
+    const fit = () => {
+      const w = display.getWidth(), h = display.getHeight();
+      if (!w || !h) return;
+      display.scale(Math.min(container.clientWidth / w, container.clientHeight / h));
+    };
+    display.onresize = fit;
+    display.oncursor = (canvas: HTMLCanvasElement, x: number, y: number) => {
+      el.style.cursor = `url(${canvas.toDataURL('image/png')}) ${x} ${y}, auto`;
+    };
+
+    client.onstatechange = (s: number) => {
+      if (clientRef.current !== client) return;
+      if (s === 3) { setPhase('connected'); fit(); syncClipboardToRemote(); }
+      if (s === 5) setPhase((p) => (p === 'error' ? p : 'disconnected'));
+    };
+    client.onerror = (status: { code: number; message?: string }) => {
+      if (clientRef.current !== client) return;
+      setPhase('error');
+      setMessage(ERRORS[status.code] ?? `Spojenie bolo prerušené (kód ${status.code}${status.message ? ': ' + status.message : ''}).`);
+    };
+
+    // Schránka: server → PC
+    client.onclipboard = (stream: any, mimetype: string) => {
+      if (!/^text\//.test(mimetype)) return;
+      const reader = new Guacamole.StringReader(stream);
+      let data = '';
+      reader.ontext = (t: string) => { data += t; };
+      reader.onend = () => {
+        lastClipboard.current = data;
+        navigator.clipboard?.writeText(data).catch(() => {});
+      };
+    };
+
+    // Súbory zo servera (tlač = PDF, inak sťahovanie z disku „Môj počítač – prenos“).
+    client.onfile = (stream: any, mimetype: string, filename: string) => {
+      stream.sendAck('Ready', Guacamole.Status.Code.SUCCESS);
+      const reader = new Guacamole.BlobReader(stream, mimetype);
+      reader.onprogress = () => stream.sendAck('Received', Guacamole.Status.Code.SUCCESS);
+      reader.onend = () => {
+        const blob = reader.getBlob();
+        if (mimetype === 'application/pdf' && app.printing !== 'Disabled') handlePdfRef.current(blob, filename || 'tlac.pdf');
+        else { downloadBlob(blob, filename); showToast(`Stiahnuté: ${filename}`); }
+      };
+    };
+    client.onfilesystem = (object: any) => { fsRef.current = object; };
+
+    // Myš a klávesnica
+    const mouse = new Guacamole.Mouse(el);
+    mouse.onEach(['mousedown', 'mousemove', 'mouseup'], (e: any) => client.sendMouseState(e.state, true));
+    const touch = new Guacamole.Mouse.Touchscreen(el);
+    touch.onEach(['mousedown', 'mousemove', 'mouseup'], (e: any) => client.sendMouseState(e.state, true));
+    const keyboard = new Guacamole.Keyboard(document);
+    keyboard.onkeydown = (keysym: number) => { client.sendKeyEvent(1, keysym); };
+    keyboard.onkeyup = (keysym: number) => { client.sendKeyEvent(0, keysym); };
+    keyboardRef.current = keyboard;
+
+    // Automatické prispôsobenie rozlíšenia (aj HiDPI).
+    const dpr = Math.min(window.devicePixelRatio || 1, 2);
+    const ro = new ResizeObserver(() => {
+      client.sendSize(Math.floor(container.clientWidth * dpr), Math.floor(container.clientHeight * dpr));
+      fit();
+    });
+    ro.observe(container);
+
+    const onFocus = () => syncClipboardToRemote();
+    const onBlur = () => keyboard.reset();
+    window.addEventListener('focus', onFocus);
+    window.addEventListener('blur', onBlur);
+    el.addEventListener('mouseenter', onFocus);
+
+    const params = new URLSearchParams({
+      app: app.id,
+      width: String(Math.floor(container.clientWidth * dpr)),
+      height: String(Math.floor(container.clientHeight * dpr)),
+      dpi: String(Math.round(96 * dpr)),
+      timezone: Intl.DateTimeFormat().resolvedOptions().timeZone,
+    });
+    for (const t of Guacamole.AudioPlayer.getSupportedTypes()) params.append('audio', t);
+    for (const t of ['image/png', 'image/jpeg', 'image/webp']) params.append('image', t);
+    client.connect(params.toString());
+
+    const onUnload = () => client.disconnect();
+    window.addEventListener('beforeunload', onUnload);
+    return () => {
+      ro.disconnect();
+      window.removeEventListener('focus', onFocus);
+      window.removeEventListener('blur', onBlur);
+      window.removeEventListener('beforeunload', onUnload);
+      el.removeEventListener('mouseenter', onFocus);
+      keyboard.onkeydown = keyboard.onkeyup = null;
+      if (clientRef.current === client) clientRef.current = null;
+      client.disconnect();
+    };
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [attempt, app]);
+
+  // Schránka: PC → server (text). Chrome/Edge sa raz opýta na povolenie.
+  const syncClipboardToRemote = async () => {
+    const client = clientRef.current;
+    if (!client || !app?.clipboardPaste || !navigator.clipboard?.readText) return;
+    try {
+      const text = await navigator.clipboard.readText();
+      if (text === lastClipboard.current) return;
+      lastClipboard.current = text;
+      const stream = client.createClipboardStream('text/plain');
+      const writer = new Guacamole.StringWriter(stream);
+      writer.sendText(text);
+      writer.sendEnd();
+    } catch { /* bez povolenia */ }
+  };
+
+  const uploadFiles = (files: FileList | File[]) => {
+    const fs = fsRef.current;
+    if (!fs || !app?.upload) { showToast('Nahrávanie súborov nie je pre túto aplikáciu povolené.'); return; }
+    for (const file of Array.from(files)) {
+      const stream = fs.createOutputStream(file.type || 'application/octet-stream', '/' + file.name);
+      const writer = new Guacamole.BlobWriter(stream);
+      writer.onack = (status: any) => {
+        writer.onack = null;
+        if (status.isError()) { showToast(`Nahratie ${file.name} zlyhalo.`); return; }
+        writer.sendBlob(file);
+      };
+      writer.oncomplete = () => { writer.sendEnd(); showToast(`Nahraté na disk „Môj počítač – prenos“: ${file.name}`); };
+      writer.onerror = () => showToast(`Nahratie ${file.name} zlyhalo.`);
+    }
+  };
+
+  const toggleFullscreen = async () => {
+    if (!document.fullscreenElement) {
+      await document.documentElement.requestFullscreen().catch(() => {});
+      // Keyboard Lock: zachytí aj Alt+Tab, Win, Ctrl+W (Chrome/Edge v režime celej obrazovky).
+      await (navigator as any).keyboard?.lock?.().catch(() => {});
+    } else {
+      (navigator as any).keyboard?.unlock?.();
+      await document.exitFullscreen().catch(() => {});
+    }
+  };
+  useEffect(() => {
+    const h = () => setFullscreen(!!document.fullscreenElement);
+    document.addEventListener('fullscreenchange', h);
+    return () => document.removeEventListener('fullscreenchange', h);
+  }, []);
+
+  const sendCad = () => {
+    const c = clientRef.current;
+    if (!c) return;
+    FAILSAFE_CAD.forEach((k) => c.sendKeyEvent(1, k));
+    [...FAILSAFE_CAD].reverse().forEach((k) => c.sendKeyEvent(0, k));
+  };
+
+  const disconnect = () => {
+    const c = clientRef.current;
+    clientRef.current = null;
+    c?.disconnect();
+    setPhase('disconnected');
+  };
+
+  const reconnect = start;
+
+  return (
+    <div className={'session' + (fullscreen ? ' fullscreen' : '')}>
+      <div className="session-bar">
+        {app && <AppIcon icon={app.icon} name={app.name} size={20} />}
+        <span className="session-title">{app?.name ?? '…'}</span>
+        <span className={'dot ' + phase} title={phase} />
+        <div className="spacer" />
+        {app?.upload && <button className="ghost small" onClick={() => fileInput.current?.click()} title="Nahrať súbor na disk Môj počítač – prenos">Nahrať súbor</button>}
+        <button className="ghost small" onClick={sendCad} title="Odoslať Ctrl+Alt+Del">Ctrl+Alt+Del</button>
+        <button className="ghost small" onClick={toggleFullscreen}>{fullscreen ? 'Ukončiť celú obrazovku' : 'Celá obrazovka'}</button>
+        <button className="ghost small" onClick={disconnect} title="Odpojiť (aplikácia na serveri beží ďalej)">Odpojiť</button>
+        <input ref={fileInput} type="file" multiple hidden onChange={(e) => e.target.files && uploadFiles(e.target.files)} />
+      </div>
+      <div
+        className={'display' + (dragOver ? ' drag' : '')}
+        ref={containerRef}
+        onDragOver={(e) => { e.preventDefault(); setDragOver(true); }}
+        onDragLeave={() => setDragOver(false)}
+        onDrop={(e) => { e.preventDefault(); setDragOver(false); uploadFiles(e.dataTransfer.files); }}
+      />
+      {phase !== 'connected' && (
+        <div className="overlay">
+          <div className="overlay-card">
+            {phase === 'checking' && <p>Načítavam…</p>}
+            {phase === 'connecting' && <><div className="spinner" /><p>Pripájam {app?.name}…</p></>}
+            {phase === 'confirm' && (
+              <>
+                <h3>Máte otvorenú reláciu v inom klientovi</h3>
+                <p>Relácia je aktívna na zariadení <b>{otherClient}</b>. Pripojením ju prevezmete a aplikácie z druhého zariadenia sa presunú sem.</p>
+                <div className="row">
+                  <button className="primary" onClick={start}>Pripojiť a prevziať</button>
+                  <button onClick={() => window.close()}>Zrušiť</button>
+                </div>
+              </>
+            )}
+            {phase === 'disconnected' && (
+              <>
+                <h3>Odpojené</h3>
+                <p>Aplikácia na serveri môže bežať ďalej. Po opätovnom pripojení budete pokračovať tam, kde ste skončili.</p>
+                <div className="row">
+                  <button className="primary" onClick={reconnect}>Pripojiť znova</button>
+                  <button onClick={() => window.close()}>Zavrieť okno</button>
+                </div>
+              </>
+            )}
+            {phase === 'error' && (
+              <>
+                <h3>Spojenie zlyhalo</h3>
+                <p>{message}</p>
+                <div className="row">
+                  {app && <button className="primary" onClick={reconnect}>Skúsiť znova</button>}
+                  <button onClick={() => (location.href = '/')}>Späť na portál</button>
+                </div>
+              </>
+            )}
+          </div>
+        </div>
+      )}
+      {toast && <div className="toast">{toast}</div>}
+    </div>
+  );
+}
