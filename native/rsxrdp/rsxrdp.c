@@ -518,6 +518,15 @@ static void rsx_window_changed(rdpContext* context, const WINDOW_ORDER_INFO* oi,
 		rsx_schedule_refresh(ctx, 250);
 }
 
+static BOOL rsx_altsec_order_info(rdpContext* context, UINT8 orderType, const char* orderName)
+{
+	static volatile LONG n = 0;
+	WINPR_UNUSED(context);
+	if (InterlockedIncrement(&n) <= 40)
+		WLog_INFO(RSX_TAG, "altsec order %" PRIu8 " %s", orderType, orderName ? orderName : "?");
+	return TRUE;
+}
+
 static BOOL rsx_window_create(rdpContext* context, const WINDOW_ORDER_INFO* oi, const WINDOW_STATE_ORDER* ws)
 {
 	rsx_log_window("create", oi, ws);
@@ -763,6 +772,8 @@ static BOOL rsx_post_connect(freerdp* instance)
 		context->update->window->WindowUpdate = rsx_window_update;
 		context->update->window->WindowDelete = rsx_window_delete;
 	}
+	if (context->update->altsec)
+		context->update->altsec->DrawOrderInfo = rsx_altsec_order_info;
 
 	ctx->connected = TRUE;
 	if (ctx->cb.on_resize)

@@ -251,7 +251,13 @@ jobs:
           Get-Content "$env:RUNNER_TEMP\rsxdata\logs\portal-*.log" -Tail 80 -ErrorAction SilentlyContinue
           Write-Host '===== freerdp (výber) ====='
           Select-String -Path "$env:RUNNER_TEMP\rsxdata\logs\freerdp.log" -Pattern 'com.rsx.rdp|ERROR|WARN|core.window|[Ww]indow|[Oo]rder|wndSupport|RemoteWnd|railSupport|MapSurface|CreateSurface|ERRINFO|fastpath|capabilit' -ErrorAction SilentlyContinue |
-            Where-Object { $_.Line -notmatch 'input_skip|cliprdr|rdpdr|nla|nego' } | Select-Object -Last 400 | ForEach-Object { $_.Line }
+            Where-Object { $_.Line -notmatch 'input_skip|cliprdr|rdpdr|nla|nego|drdynvc|rdpgfx_recv_pdu|rdpgfx_dump|logSurfaceCommand|channels.rail' } | Select-Object -Last 400 | ForEach-Object { $_.Line }
+          Write-Host '===== freerdp: počty riadkov podľa loggera ====='
+          Select-String -Path "$env:RUNNER_TEMP\rsxdata\logs\freerdp.log" -Pattern '\]\[(com\.[a-z.]+)\]' -ErrorAction SilentlyContinue |
+            ForEach-Object { $_.Matches[0].Groups[1].Value } | Group-Object | Sort-Object Count -Descending | Format-Table Count, Name -AutoSize | Out-String -Width 200
+          Write-Host '===== freerdp: core.update / orders / fastpath ====='
+          Select-String -Path "$env:RUNNER_TEMP\rsxdata\logs\freerdp.log" -Pattern 'core\.update|core\.orders|core\.fastpath|core\.window|capabilities' -ErrorAction SilentlyContinue |
+            Select-Object -First 150 | ForEach-Object { $_.Line }
           Write-Host '===== LSM ====='
           Get-Content e2e-out\lsm-events.txt -TotalCount 80 -ErrorAction SilentlyContinue
 
