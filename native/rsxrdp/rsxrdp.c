@@ -17,6 +17,7 @@
 #include <winpr/crypto.h>
 #include <winpr/ssl.h>
 #include <winpr/sysinfo.h>
+#include <winpr/interlocked.h>
 #include <freerdp/freerdp.h>
 #include <freerdp/log.h>
 #include <inttypes.h>
@@ -68,6 +69,11 @@ typedef struct
 	 * (napr. rýchle opätovné pripojenie do odpojenej/končiacej relácie). */
 	int rail_retries;
 	UINT64 rail_retry_at;
+	/* Požiadavka na úplné prekreslenie (Refresh Rect). V režime RemoteApp server po zmene veľkosti
+	 * alebo po prevzatí relácie okná sám neprekreslí, takže by vo framebuffri ostali čierne plochy. */
+	volatile LONG refresh_pending;
+	UINT64 refresh_at;
+	BOOL work_area_pending;
 } rsxContext;
 
 #define RSX_RAIL_MAX_RETRIES 6
@@ -76,6 +82,51 @@ typedef struct
 static rsxContext* ctx_of(rdpContext* c)
 {
 	return (rsxContext*)c;
+}
+
+/* Naplánuje úplné prekreslenie o delay_ms (vykoná sa v hlavnej slučke rsx_run). */
+static void rsx_schedule_refresh(rsxContext* ctx, UINT32 delay_ms)
+{
+	UINT64 at = GetTickCount64() + delay_ms;
+	if (!ctx->refresh_pending || at < ctx->refresh_at)
+		ctx->refresh_at = at;
+	InterlockedExchange(&ctx->refresh_pending, 1);
+}
+
+static void rsx_do_refresh(rsxContext* ctx)
+{
+	rdpContext* context = &ctx->common.context;
+	rdpGdi* gdi = context->gdi;
+	if (!gdi || !context->update || !context->update->RefreshRect)
+		return;
+	RECTANGLE_16 area = { 0 };
+	area.left = 0;
+	area.top = 0;
+	area.right = (UINT16)(gdi->width > 0 ? gdi->width - 1 : 0);
+	area.bottom = (UINT16)(gdi->height > 0 ? gdi->height - 1 : 0);
+	WLog_INFO(RSX_TAG, "requesting full refresh %" PRIu16 "x%" PRIu16, (UINT16)(area.right + 1), (UINT16)(area.bottom + 1));
+	EnterCriticalSection(&ctx->input_lock);
+	if (!context->update->RefreshRect(context, 1, &area))
+		WLog_WARN(RSX_TAG, "RefreshRect failed");
+	LeaveCriticalSection(&ctx->input_lock);
+}
+
+/* Pošle serveru RemoteApp pracovnú plochu podľa aktuálnej veľkosti (aby okná neboli mimo obrazu). */
+static void rsx_send_work_area(rsxContext* ctx)
+{
+	rdpGdi* gdi = ctx->common.context.gdi;
+	if (!ctx->rail || !ctx->rail->ClientSystemParam || !gdi)
+		return;
+	RAIL_SYSPARAM_ORDER sp = { 0 };
+	sp.params = SPI_MASK_SET_WORK_AREA;
+	sp.workArea.left = 0;
+	sp.workArea.top = 0;
+	sp.workArea.right = (UINT16)gdi->width;
+	sp.workArea.bottom = (UINT16)gdi->height;
+	EnterCriticalSection(&ctx->input_lock);
+	UINT rc = ctx->rail->ClientSystemParam(ctx->rail, &sp);
+	LeaveCriticalSection(&ctx->input_lock);
+	WLog_INFO(RSX_TAG, "RAIL work area %" PRIu32 "x%" PRIu32 " -> 0x%08" PRIx32, gdi->width, gdi->height, rc);
 }
 
 /* ---------------- Grafika ---------------- */
@@ -119,8 +170,14 @@ static BOOL rsx_desktop_resize(rdpContext* context)
 	EnterCriticalSection(&ctx->fb_lock);
 	BOOL ok = gdi_resize(context->gdi, w, h);
 	LeaveCriticalSection(&ctx->fb_lock);
+	WLog_INFO(RSX_TAG, "desktop resize %" PRIu32 "x%" PRIu32 " (%s)", w, h, ok ? "ok" : "failed");
 	if (ok && ctx->cb.on_resize)
 		ctx->cb.on_resize(ctx->user, (int32_t)w, (int32_t)h);
+	if (ok)
+	{
+		ctx->work_area_pending = TRUE;
+		rsx_schedule_refresh(ctx, 300);
+	}
 	return ok;
 }
 
@@ -212,6 +269,7 @@ static UINT rsx_rail_exec_result(RailClientContext* rail, const RAIL_EXEC_RESULT
 	{
 		ctx->rail_retries = 0;
 		ctx->rail_retry_at = 0;
+		rsx_schedule_refresh(ctx, 500);
 		return CHANNEL_RC_OK;
 	}
 	if ((r->execResult == RAIL_EXEC_E_HOOK_NOT_LOADED || r->execResult == RAIL_EXEC_E_SESSION_LOCKED) &&
@@ -229,6 +287,63 @@ static UINT rsx_rail_exec_result(RailClientContext* rail, const RAIL_EXEC_RESULT
 		freerdp_abort_connect_context(&ctx->common.context);
 	}
 	return CHANNEL_RC_OK;
+}
+
+/* ---------------- Okná RemoteApp (window orders) ---------------- */
+
+static void rsx_log_window(const char* what, const WINDOW_ORDER_INFO* oi, const WINDOW_STATE_ORDER* ws)
+{
+	if (!ws)
+	{
+		WLog_INFO(RSX_TAG, "RAIL window %s id=0x%08" PRIx32, what, oi->windowId);
+		return;
+	}
+	WLog_INFO(RSX_TAG,
+	          "RAIL window %s id=0x%08" PRIx32 " fields=0x%08" PRIx32 " owner=0x%08" PRIx32 " show=%" PRIu32
+	          " pos=%" PRId32 ",%" PRId32 " size=%" PRIu32 "x%" PRIu32 " style=0x%08" PRIx32,
+	          what, oi->windowId, oi->fieldFlags, ws->ownerWindowId, ws->showState, ws->windowOffsetX,
+	          ws->windowOffsetY, ws->windowWidth, ws->windowHeight, ws->style);
+}
+
+static void rsx_window_changed(rdpContext* context, const WINDOW_ORDER_INFO* oi, const WINDOW_STATE_ORDER* ws)
+{
+	rsxContext* ctx = ctx_of(context);
+	UINT32 f = oi->fieldFlags;
+	/* minimalizované okno by v prehliadači nebolo vidieť – obnovíme ho */
+	if ((f & WINDOW_ORDER_FIELD_SHOW) && ws->showState == 2 /* SW_SHOWMINIMIZED */ && ctx->rail &&
+	    ctx->rail->ClientSystemCommand)
+	{
+		RAIL_SYSCOMMAND_ORDER cmd = { 0 };
+		cmd.windowId = oi->windowId;
+		cmd.command = SC_RESTORE;
+		WLog_INFO(RSX_TAG, "RAIL window 0x%08" PRIx32 " minimized - restoring", oi->windowId);
+		ctx->rail->ClientSystemCommand(ctx->rail, &cmd);
+	}
+	if (f & (WINDOW_ORDER_FIELD_SHOW | WINDOW_ORDER_FIELD_WND_OFFSET | WINDOW_ORDER_FIELD_WND_SIZE |
+	         WINDOW_ORDER_STATE_NEW))
+		rsx_schedule_refresh(ctx, 250);
+}
+
+static BOOL rsx_window_create(rdpContext* context, const WINDOW_ORDER_INFO* oi, const WINDOW_STATE_ORDER* ws)
+{
+	rsx_log_window("create", oi, ws);
+	rsx_window_changed(context, oi, ws);
+	return TRUE;
+}
+
+static BOOL rsx_window_update(rdpContext* context, const WINDOW_ORDER_INFO* oi, const WINDOW_STATE_ORDER* ws)
+{
+	if (oi->fieldFlags & (WINDOW_ORDER_FIELD_SHOW | WINDOW_ORDER_FIELD_WND_OFFSET | WINDOW_ORDER_FIELD_WND_SIZE))
+		rsx_log_window("update", oi, ws);
+	rsx_window_changed(context, oi, ws);
+	return TRUE;
+}
+
+static BOOL rsx_window_delete(rdpContext* context, const WINDOW_ORDER_INFO* oi)
+{
+	rsx_log_window("delete", oi, NULL);
+	rsx_schedule_refresh(ctx_of(context), 250);
+	return TRUE;
 }
 
 /* ---------------- Schránka (text) ---------------- */
@@ -423,6 +538,12 @@ static BOOL rsx_post_connect(freerdp* instance)
 	context->update->BeginPaint = rsx_begin_paint;
 	context->update->EndPaint = rsx_end_paint;
 	context->update->DesktopResize = rsx_desktop_resize;
+	if (context->update->window)
+	{
+		context->update->window->WindowCreate = rsx_window_create;
+		context->update->window->WindowUpdate = rsx_window_update;
+		context->update->window->WindowDelete = rsx_window_delete;
+	}
 
 	ctx->connected = TRUE;
 	if (ctx->cb.on_resize)
@@ -638,6 +759,16 @@ RSX_API int32_t RSX_CALL rsx_run(void* h, const rsx_params* p)
 			UINT rc = client_rail_server_start_cmd(ctx->rail);
 			if (rc != CHANNEL_RC_OK)
 				WLog_WARN(RSX_TAG, "RAIL retry failed: 0x%08" PRIx32, rc);
+		}
+		if (ctx->work_area_pending && ctx->rail)
+		{
+			ctx->work_area_pending = FALSE;
+			rsx_send_work_area(ctx);
+		}
+		if (ctx->refresh_pending && GetTickCount64() >= ctx->refresh_at)
+		{
+			InterlockedExchange(&ctx->refresh_pending, 0);
+			rsx_do_refresh(ctx);
 		}
 		if (!freerdp_check_event_handles(context))
 		{
