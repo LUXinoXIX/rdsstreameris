@@ -23,6 +23,7 @@ public sealed partial class NativeTunnelHandler(TunnelRegistry registry, DataPat
     public const int StatusClientForbidden = 0x0303;
     private const int BlobChunk = 6144; // bajtov pred base64
     private const int MaxOutstandingSyncs = 3;
+    private const int ScanIntervalMs = 200;
 
     [GeneratedRegex("[^A-Za-z0-9._-]")]
     private static partial Regex UnsafeChars();
@@ -94,6 +95,7 @@ public sealed partial class NativeTunnelHandler(TunnelRegistry registry, DataPat
         var started = DateTimeOffset.UtcNow;
         db.Audit(user.Username, tunnel.ClientIp, "app.connect", app.Name);
         int outstandingSyncs = 0;
+        long lastScan = 0;
         bool everConnected = false;
         int streamCounter = 10;
         int NextStream() => Interlocked.Increment(ref streamCounter) % 1000 + 10;
@@ -247,6 +249,11 @@ public sealed partial class NativeTunnelHandler(TunnelRegistry registry, DataPat
                     // obraz
                     if (Volatile.Read(ref outstandingSyncs) < MaxOutstandingSyncs)
                     {
+                        if (Environment.TickCount64 - lastScan >= ScanIntervalMs)
+                        {
+                            lastScan = Environment.TickCount64;
+                            session.ScanForChanges();
+                        }
                         var dirty = session.TakeDirty();
                         if (dirty.Count > 0)
                         {

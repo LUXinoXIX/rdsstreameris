@@ -158,6 +158,53 @@ public sealed unsafe class RdpSession : IDisposable
         return result;
     }
 
+    // ---------- Kontrola zmien celého obrazu ----------
+    // Niektoré kreslenie (najmä RemoteApp okná) neprejde cez EndPaint/invalid región, takže by sa do prehliadača
+    // nedostalo. Preto pravidelne porovnávame framebuffer po dlaždiciach a zmenené dlaždice pridáme medzi zmeny.
+    private const int Tile = 64;
+    private ulong[]? _tileHashes;
+    private int _tileCols, _tileRows, _tileFbW, _tileFbH;
+
+    /// <summary>Porovná framebuffer s posledným stavom a vráti počet zmenených dlaždíc (tie pridá do zmien).</summary>
+    public int ScanForChanges()
+    {
+        if (!Connected) return 0;
+        var changed = new List<DirtyRect>();
+        byte* fb = RsxRdpNative.FbLock(_handle, out int w, out int h, out int stride);
+        try
+        {
+            if (fb == null || w <= 0 || h <= 0) return 0;
+            if (_tileHashes == null || w != _tileFbW || h != _tileFbH)
+            {
+                _tileFbW = w; _tileFbH = h;
+                _tileCols = (w + Tile - 1) / Tile; _tileRows = (h + Tile - 1) / Tile;
+                _tileHashes = new ulong[_tileCols * _tileRows];
+            }
+            for (int ty = 0; ty < _tileRows; ty++)
+            {
+                int y0 = ty * Tile, th = Math.Min(Tile, h - y0);
+                for (int tx = 0; tx < _tileCols; tx++)
+                {
+                    int x0 = tx * Tile, tw = Math.Min(Tile, w - x0);
+                    ulong hash = 14695981039346656037UL;
+                    for (int row = 0; row < th; row++)
+                    {
+                        ulong* p = (ulong*)(fb + (long)(y0 + row) * stride + x0 * 4);
+                        int n = tw / 2; // 2 pixely (BGRX) = 8 bajtov
+                        for (int i = 0; i < n; i++) hash = (hash ^ p[i]) * 1099511628211UL;
+                        if ((tw & 1) != 0) hash = (hash ^ *(uint*)(p + n)) * 1099511628211UL;
+                    }
+                    hash |= 1; // 0 = ešte nikdy neodoslané
+                    ref ulong slot = ref _tileHashes[ty * _tileCols + tx];
+                    if (slot != hash) { slot = hash; changed.Add(new DirtyRect(x0, y0, tw, th)); }
+                }
+            }
+        }
+        finally { RsxRdpNative.FbUnlock(_handle); }
+        foreach (var r in changed) AddDirty(r);
+        return changed.Count;
+    }
+
     private void AddDirty(DirtyRect r)
     {
         lock (_dirtyLock)
