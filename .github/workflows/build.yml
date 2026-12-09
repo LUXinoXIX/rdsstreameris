@@ -288,7 +288,7 @@ jobs:
           $mitm = Start-Process python -ArgumentList @("tests\tools\rdp_mitm.py", '3390', '127.0.0.1', '3389', "$env:RUNNER_TEMP\mc.pem", "$env:RUNNER_TEMP\mk.pem", '75') -PassThru `
             -RedirectStandardOutput "$env:RUNNER_TEMP\mitm.log" -RedirectStandardError "$env:RUNNER_TEMP\mitm-err.log"
           Start-Sleep 2
-          (Get-Content "$env:RUNNER_TEMP\ref.rdp") -replace 'full address:s:127.0.0.1', "full address:s:127.0.0.1:3390`r`nenablecredsspsupport:i:0" | Out-File "$env:RUNNER_TEMP\ref.rdp" -Encoding ascii
+          (Get-Content "$env:RUNNER_TEMP\ref.rdp") -replace 'full address:s:127.0.0.1', "full address:s:127.0.0.1:3390`r`nenablecredsspsupport:i:0`r`nnegotiate security layer:i:1`r`nuse redirection server name:i:0" | Out-File "$env:RUNNER_TEMP\ref.rdp" -Encoding ascii
           cmdkey /generic:TERMSRV/127.0.0.1:3390 /user:"$env:COMPUTERNAME\$env:TEST_USER" /pass:"$env:TEST_PASS" | Out-Null
           $p = Start-Process mstsc -ArgumentList "`"$env:RUNNER_TEMP\ref.rdp`"" -PassThru
           Add-Type -AssemblyName UIAutomationClient, UIAutomationTypes, System.Windows.Forms, System.Drawing
