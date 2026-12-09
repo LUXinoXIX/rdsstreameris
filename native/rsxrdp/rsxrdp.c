@@ -527,6 +527,37 @@ static BOOL rsx_altsec_order_info(rdpContext* context, UINT8 orderType, const ch
 	return TRUE;
 }
 
+/* Diagnostika: aké druhy grafických aktualizácií server posiela (prvé výskyty a súčty). */
+static pBitmapUpdate rsx_orig_bitmap;
+static pSurfaceBits rsx_orig_surface_bits;
+static volatile LONG rsx_n_bitmap, rsx_n_surface, rsx_n_primary;
+
+static BOOL rsx_diag_bitmap(rdpContext* context, const BITMAP_UPDATE* b)
+{
+	LONG n = InterlockedIncrement(&rsx_n_bitmap);
+	if (n <= 3 || (n % 200) == 0)
+		WLog_INFO(RSX_TAG, "diag: bitmap update #%d (%" PRIu32 " rects)", (int)n, b->number);
+	return rsx_orig_bitmap ? rsx_orig_bitmap(context, b) : TRUE;
+}
+
+static BOOL rsx_diag_surface_bits(rdpContext* context, const SURFACE_BITS_COMMAND* c)
+{
+	LONG n = InterlockedIncrement(&rsx_n_surface);
+	if (n <= 3 || (n % 200) == 0)
+		WLog_INFO(RSX_TAG, "diag: surface bits #%d codec %" PRIu32, (int)n, c->bmp.codecID);
+	return rsx_orig_surface_bits ? rsx_orig_surface_bits(context, c) : TRUE;
+}
+
+static BOOL rsx_diag_primary(rdpContext* context, const ORDER_INFO* oi, const char* name)
+{
+	WINPR_UNUSED(context);
+	WINPR_UNUSED(oi);
+	LONG n = InterlockedIncrement(&rsx_n_primary);
+	if (n <= 5 || (n % 500) == 0)
+		WLog_INFO(RSX_TAG, "diag: primary order #%d %s", (int)n, name ? name : "?");
+	return TRUE;
+}
+
 static BOOL rsx_window_create(rdpContext* context, const WINDOW_ORDER_INFO* oi, const WINDOW_STATE_ORDER* ws)
 {
 	rsx_log_window("create", oi, ws);
@@ -774,6 +805,12 @@ static BOOL rsx_post_connect(freerdp* instance)
 	}
 	if (context->update->altsec)
 		context->update->altsec->DrawOrderInfo = rsx_altsec_order_info;
+	rsx_orig_bitmap = context->update->BitmapUpdate;
+	context->update->BitmapUpdate = rsx_diag_bitmap;
+	rsx_orig_surface_bits = context->update->SurfaceBits;
+	context->update->SurfaceBits = rsx_diag_surface_bits;
+	if (context->update->primary)
+		context->update->primary->OrderInfo = rsx_diag_primary;
 
 	ctx->connected = TRUE;
 	if (ctx->cb.on_resize)
