@@ -1029,6 +1029,16 @@ static BOOL rsx_pre_connect(freerdp* instance)
 	rdpContext* context = instance->context;
 	PubSub_SubscribeChannelConnected(context->pubSub, rsx_on_channel_connected);
 	PubSub_SubscribeChannelDisconnected(context->pubSub, rsx_on_channel_disconnected);
+	return TRUE;
+}
+
+/* freerdp_connect po PreConnect volá utils_reload_channels, ktorý kanály zahodí a načíta
+ * znova cez instance->LoadChannels – extra kanály preto pridávame až tu. */
+static BOOL rsx_load_channels(freerdp* instance)
+{
+	if (!freerdp_client_load_channels(instance))
+		return FALSE;
+	rdpContext* context = instance->context;
 	if (freerdp_settings_get_bool(context->settings, FreeRDP_RemoteApplicationMode))
 	{
 		const char* spy = getenv("RSX_RAIL_EXTRA_CHANNELS");
@@ -1160,6 +1170,7 @@ static BOOL rsx_client_new(freerdp* instance, rdpContext* context)
 {
 	rsxContext* ctx = ctx_of(context);
 	instance->PreConnect = rsx_pre_connect;
+	instance->LoadChannels = rsx_load_channels;
 	instance->PostConnect = rsx_post_connect;
 	instance->PostDisconnect = rsx_post_disconnect;
 	instance->VerifyCertificateEx = rsx_verify_certificate;
