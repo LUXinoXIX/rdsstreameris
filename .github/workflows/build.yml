@@ -84,6 +84,13 @@ jobs:
           # Natívne jadro: rsxrdp.dll + FreeRDP/WinPR/OpenSSL/zlib DLL + VC++ runtime (app-local, bez inštalácie redistu)
           Copy-Item native/build/Release/rsxrdp.dll out/portal/
           Copy-Item "$env:VCPKG_INSTALLATION_ROOT\installed\x64-windows\bin\*.dll" out/portal/
+          # OpenSSL legacy provider (RC4/MD4) – bez neho zlyhá RDS licencovanie a NTLM
+          $legacy = Get-ChildItem "$env:VCPKG_INSTALLATION_ROOT\installed\x64-windows" -Recurse -Filter legacy.dll |
+            Where-Object { $_.FullName -notmatch '\\debug\\' -and $_.FullName -match 'ossl-modules' } | Select-Object -First 1
+          if (-not $legacy) { Write-Error 'OpenSSL legacy.dll (ossl-modules) sa nenašiel'; exit 1 }
+          New-Item -ItemType Directory -Force out/portal/ossl-modules | Out-Null
+          Copy-Item $legacy.FullName out/portal/ossl-modules/
+          Write-Host "OpenSSL legacy provider: $($legacy.FullName)"
           $vs = & "${env:ProgramFiles(x86)}\Microsoft Visual Studio\Installer\vswhere.exe" -latest -property installationPath
           $crt = Get-ChildItem "$vs\VC\Redist\MSVC\*\x64\Microsoft.VC14*.CRT" -Directory | Sort-Object FullName | Select-Object -Last 1
           Copy-Item "$($crt.FullName)\*.dll" out/portal/

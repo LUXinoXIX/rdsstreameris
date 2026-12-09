@@ -28,6 +28,11 @@ builder.Configuration.AddEnvironmentVariables("RSX_");
 builder.Host.UseWindowsService(o => o.ServiceName = "RsxPortal");
 builder.Logging.AddProvider(new FileLoggerProvider(paths.LogDir));
 
+// OpenSSL legacy provider (RC4/MD4) pribalený vedľa portálu – FreeRDP ho potrebuje na RDS licencovanie a NTLM.
+var osslModules = Path.Combine(AppContext.BaseDirectory, "ossl-modules");
+if (Directory.Exists(osslModules) && Environment.GetEnvironmentVariable("OPENSSL_MODULES") == null)
+    Environment.SetEnvironmentVariable("OPENSSL_MODULES", osslModules);
+
 // Log natívneho RDP jadra (FreeRDP/WinPR) do súboru – WinPR číta tieto premenné pri prvom použití knižnice.
 // Úroveň sa dá zmeniť v config.json: "Portal": { "RdpLogLevel": "DEBUG" }.
 if (Environment.GetEnvironmentVariable("WLOG_APPENDER") == null)
