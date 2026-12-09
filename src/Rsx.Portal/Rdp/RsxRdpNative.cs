@@ -15,6 +15,7 @@ internal static unsafe partial class RsxRdpNative
         public delegate* unmanaged[Cdecl]<IntPtr, IntPtr, void> OnClipboard;
         public delegate* unmanaged[Cdecl]<IntPtr, int, int, int, int, IntPtr, void> OnPointer;
         public delegate* unmanaged[Cdecl]<IntPtr, int, uint, IntPtr, void> OnState;
+        public delegate* unmanaged[Cdecl]<IntPtr, int, uint, uint, uint, uint, int, int, int, int, int, IntPtr, void> OnWindow;
     }
 
     [StructLayout(LayoutKind.Sequential)]
@@ -81,6 +82,10 @@ internal static unsafe partial class RsxRdpNative
     [LibraryImport(Lib, EntryPoint = "rsx_set_clipboard", StringMarshalling = StringMarshalling.Utf8)]
     [UnmanagedCallConv(CallConvs = new[] { typeof(System.Runtime.CompilerServices.CallConvCdecl) })]
     public static partial void SetClipboard(IntPtr h, string? utf8);
+
+    [LibraryImport(Lib, EntryPoint = "rsx_window_command")]
+    [UnmanagedCallConv(CallConvs = new[] { typeof(System.Runtime.CompilerServices.CallConvCdecl) })]
+    public static partial void WindowCommand(IntPtr h, uint id, int cmd);
 
     [LibraryImport(Lib, EntryPoint = "rsx_version")]
     [UnmanagedCallConv(CallConvs = new[] { typeof(System.Runtime.CompilerServices.CallConvCdecl) })]

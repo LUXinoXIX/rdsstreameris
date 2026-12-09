@@ -28,6 +28,12 @@ public sealed partial class NativeTunnelHandler(TunnelRegistry registry, DataPat
     /// Rozlíši bežné ukončenie relácie (kód ERRINFO zo servera) od chyby, aby prehliadač neukazoval „Spojenie zlyhalo“,
     /// keď používateľ len zavrel aplikáciu. Vráti 0, ak ide o obyčajné odpojenie.
     /// </summary>
+    /// <summary>Zoznam okien pre lištu v prehliadači (len viditeľné alebo minimalizované okná s rozmerom).</summary>
+    internal static string WindowsJson(IEnumerable<RdpWindow> windows) =>
+        System.Text.Json.JsonSerializer.Serialize(windows
+            .Where(w => w.Show == 2 || (w.Show != 0 && w.W > 0 && w.H > 0))
+            .Select(w => new { id = w.Id, owner = w.Owner, title = w.Title, show = w.Show, x = w.X, y = w.Y, w = w.W, h = w.H, style = w.Style, ex = w.ExStyle }));
+
     internal static (int Code, string Message) ClassifyEnd(uint errInfo) => errInfo switch
     {
         0x00000002 or 0x0000000C => (StatusSessionClosed, "app-ended"),            // RPC_INITIATED_LOGOFF, LOGOFF_BY_USER
@@ -121,6 +127,8 @@ public sealed partial class NativeTunnelHandler(TunnelRegistry registry, DataPat
         var keys = new KeyMapper();
         var uploads = new Dictionary<string, FileStream>();
         var clipStreams = new Dictionary<string, StringBuilder>();
+        var windows = new Dictionary<uint, RdpWindow>();
+        bool windowsDirty = false;
         FileSystemWatcher? watcher = null;
 
         try
@@ -213,6 +221,11 @@ public sealed partial class NativeTunnelHandler(TunnelRegistry registry, DataPat
                                     else if (clipStreams.Remove(a[0], out var sb)) session.SetClipboard(sb.ToString());
                                 }
                                 break;
+                            case "rsx-win":
+                                // príkaz pre okno RemoteApp z lišty: rsx-win,príkaz,id
+                                if (a.Count >= 2 && int.TryParse(a[0], out var wcmd) && uint.TryParse(a[1], out var wid) && wcmd is >= 1 and <= 5)
+                                    session.WindowCommand(wid, wcmd);
+                                break;
                             case "disconnect":
                                 return;
                         }
@@ -245,6 +258,11 @@ public sealed partial class NativeTunnelHandler(TunnelRegistry registry, DataPat
                             case RdpPointer p:
                                 await SendCursor(p);
                                 break;
+                            case RdpWindow win:
+                                if (win.Deleted) windows.Remove(win.Id);
+                                else windows[win.Id] = win;
+                                windowsDirty = true;
+                                break;
                             case RdpState st when st.State == 1:
                                 everConnected = true;
                                 log.LogInformation("RDP {App}/{User}: pripojené", app.Id, user.RdpUsername);
@@ -269,6 +287,11 @@ public sealed partial class NativeTunnelHandler(TunnelRegistry registry, DataPat
                         }
                     }
                     if (events.Completion.IsCompleted) return;
+                    if (windowsDirty)
+                    {
+                        windowsDirty = false;
+                        await SendI("rsx-windows", WindowsJson(windows.Values));
+                    }
 
                     // obraz
                     if (Volatile.Read(ref outstandingSyncs) < MaxOutstandingSyncs)

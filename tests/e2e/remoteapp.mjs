@@ -63,7 +63,9 @@ try {
   const state = async (p = page) => {
     const st = await p.locator('.session-status').innerText().catch(() => '?');
     const ov = await p.locator('.overlay').count() ? (await p.locator('.overlay').innerText()).replace(/\s+/g, ' ') : 'žiadny';
-    return `stav: ${st}, overlay: ${ov}`;
+    const chips = await p.locator('.window-chip').allInnerTexts().catch(() => []);
+    const ctl = await p.locator('.session-bar button').allInnerTexts().catch(() => []);
+    return `stav: ${st}, overlay: ${ov}, okná v lište: [${chips.join(' | ')}], tlačidlá: [${ctl.join(' | ')}]`;
   };
   const step = async (name, fn, wait = 3000) => {
     note(`--- krok ${name}`);
@@ -80,9 +82,15 @@ try {
   // dialóg aplikácie (Otvoriť súbor) a jeho zatvorenie
   await step('05-dialog-otvorit', () => page.keyboard.press('Control+o'), 5000);
   await step('06-dialog-zavrety', () => page.keyboard.press('Escape'), 3000);
-  // maximalizácia a obnovenie cez systémové menu okna (Alt+Medzerník)
-  await step('07-maximalizovane', async () => { await page.keyboard.press('Alt+Space'); await page.waitForTimeout(700); await page.keyboard.press('x'); }, 4000);
-  await step('08-obnovene', async () => { await page.keyboard.press('Alt+Space'); await page.waitForTimeout(700); await page.keyboard.press('r'); }, 4000);
+  // maximalizácia a obnovenie tlačidlami v lište portálu
+  const barButton = (text) => page.locator('.session-bar button', { hasText: text }).first();
+  await step('07-maximalizovane', () => barButton('Maximalizovať').click({ timeout: 5000 }), 4000);
+  await step('08-obnovene', () => barButton('Obnoviť veľkosť').click({ timeout: 5000 }), 4000);
+  // minimalizácia tlačidlom v lište – má sa ukázať „Minimalizované“ s tlačidlom Obnoviť
+  await step('09-minimalizovane-lista', () => barButton('Minimalizovať').click({ timeout: 5000 }), 4000);
+  const minOverlay = await page.locator('.overlay', { hasText: 'Minimalizované' }).count();
+  note(`po minimalizácii: ${minOverlay ? 'OK – prekrytie Minimalizované' : 'CHYBA – prekrytie Minimalizované chýba'}`);
+  await step('10-obnovene-z-minimalizacie', () => page.locator('.overlay button', { hasText: 'Obnoviť' }).first().click({ timeout: 5000 }), 4000);
   // druhá karta s tou istou aplikáciou – prvá karta nesmie spadnúť
   const page2 = await page.context().newPage();
   await page2.goto(`${base}/app/notepad`);
@@ -97,7 +105,7 @@ try {
   await page.bringToFront();
   await page.mouse.click(640, 420);
   await step('13-zatvaranie', () => page.keyboard.press('Alt+F4'), 3000);
-  await step('14-neulozit', () => page.keyboard.press('n'), 15000);
+  await step('14-neulozit', () => page.keyboard.press('Alt+n'), 15000);
   await page.waitForTimeout(15000);
   await shot(page, '15-po-zatvoreni');
   const ended = await page.locator('.overlay', { hasText: 'Aplikácia bola ukončená' }).count();

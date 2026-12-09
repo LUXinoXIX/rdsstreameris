@@ -48,6 +48,18 @@ const ERRORS: Record<number, string> = {
 
 const FAILSAFE_CAD = [0xffe3, 0xffe9, 0xffff]; // Ctrl, Alt, Delete
 
+// Okno RemoteApp tak, ako ho posiela portál (inštrukcia rsx-windows). show: 2 minimalizované, 3 maximalizované, 5 zobrazené.
+interface RemoteWindow { id: number; owner: number; title: string; show: number; x: number; y: number; w: number; h: number; style: number; ex: number }
+const WS_EX_TOOLWINDOW = 0x80;
+const WS_CAPTION = 0x00C00000;
+const WIN_CMD = { activate: 1, minimize: 2, maximize: 3, restore: 4, close: 5 } as const;
+// Hlavné okno aplikácie: bez vlastníka, nie pomocné (tooltip, menu), s titulkom.
+const isMainWindow = (w: RemoteWindow) => w.owner === 0 && !(w.ex & WS_EX_TOOLWINDOW) && w.title !== '' && w.title !== 'RemoteApp Marker Window';
+// Dialóg aplikácie (Uložiť ako, otázky…): má vlastníka a titulkový pruh.
+const isDialog = (w: RemoteWindow) => w.owner !== 0 && !(w.ex & WS_EX_TOOLWINDOW) && (w.style & WS_CAPTION) === WS_CAPTION;
+// Po zatvorení posledného okna počkáme chvíľu (aplikácia môže hneď otvoriť ďalšie okno).
+const APP_END_GRACE_MS = 3000;
+
 export default function AppSession() {
   const { id } = useParams();
   const { config } = useBranding();
@@ -68,6 +80,10 @@ export default function AppSession() {
   const [attempt, setAttempt] = useState(0);
   const autoRetries = useRef(0);
   const userDisconnect = useRef(false);
+  const [wins, setWins] = useState<RemoteWindow[]>([]);
+  const tunnelRef = useRef<any>(null);
+  const seenMainWindow = useRef(false);
+  const endTimer = useRef<number | undefined>(undefined);
   const start = () => {
     userDisconnect.current = false;
     setMessage('');
@@ -117,6 +133,32 @@ export default function AppSession() {
     const tunnel = new Guacamole.WebSocketTunnel('/api/tunnel');
     const client = new Guacamole.Client(tunnel);
     clientRef.current = client;
+    tunnelRef.current = tunnel;
+    seenMainWindow.current = false;
+    window.clearTimeout(endTimer.current);
+    setWins([]);
+    // Zoznam okien aplikácie posiela portál vlastnou inštrukciou; ostatné spracuje Guacamole klient.
+    const guacInstruction = tunnel.oninstruction;
+    tunnel.oninstruction = (opcode: string, args: string[]) => {
+      if (opcode !== 'rsx-windows') { guacInstruction?.(opcode, args); return; }
+      if (clientRef.current !== client) return;
+      let list: RemoteWindow[] = [];
+      try { list = JSON.parse(args[0] ?? '[]'); } catch { return; }
+      setWins(list);
+      const mains = list.filter(isMainWindow);
+      window.clearTimeout(endTimer.current);
+      if (mains.length > 0) seenMainWindow.current = true;
+      else if (seenMainWindow.current) {
+        // Všetky okná aplikácie sa zavreli: aplikácia skončila (nie chyba spojenia).
+        endTimer.current = window.setTimeout(() => {
+          if (clientRef.current !== client) return;
+          userDisconnect.current = true;
+          clientRef.current = null;
+          setPhase('ended');
+          client.disconnect();
+        }, APP_END_GRACE_MS);
+      }
+    };
     const display = client.getDisplay();
     const el: HTMLElement = display.getElement();
     container.innerHTML = '';
@@ -242,6 +284,7 @@ export default function AppSession() {
     return () => {
       window.clearTimeout(wsTimer);
       window.clearTimeout(rdpTimer);
+      window.clearTimeout(endTimer.current);
       ro.disconnect();
       window.removeEventListener('focus', onFocus);
       window.removeEventListener('blur', onBlur);
@@ -317,6 +360,14 @@ export default function AppSession() {
   };
 
   const reconnect = manualStart;
+  const windowCommand = (cmd: number, w: RemoteWindow) => {
+    if (clientRef.current) tunnelRef.current?.sendMessage('rsx-win', cmd, w.id);
+  };
+  const mainWindows = wins.filter(isMainWindow);
+  const listWindows = [...mainWindows, ...wins.filter((w) => isDialog(w) && w.title !== '')];
+  const allMinimized = mainWindows.length > 0 && mainWindows.every((w) => w.show === 2);
+  const focusWindow = (w: RemoteWindow) => windowCommand(w.show === 2 ? WIN_CMD.restore : WIN_CMD.activate, w);
+  const mainWindow = mainWindows.length === 1 ? mainWindows[0] : undefined;
   const closeTab = () => { window.close(); window.setTimeout(() => { location.href = '/'; }, 300); };
   const live = phase === 'connected';
 
@@ -327,7 +378,25 @@ export default function AppSession() {
         <span className="session-title">{app?.name ?? '…'}</span>
         <span className={'dot ' + phase} />
         <span className="session-status">{PHASE_LABEL[phase]}</span>
+        {phase === 'connected' && listWindows.length > 1 && (
+          <div className="window-list" role="tablist" aria-label="Okná aplikácie">
+            {listWindows.map((w) => (
+              <button key={w.id} className={'window-chip' + (w.show === 2 ? ' minimized' : '')} onClick={() => focusWindow(w)}
+                title={(w.show === 2 ? 'Obnoviť: ' : 'Prepnúť na: ') + w.title}>
+                {w.title}
+              </button>
+            ))}
+          </div>
+        )}
         <div className="spacer" />
+        {phase === 'connected' && mainWindow && (
+          <>
+            <button className="ghost small" onClick={() => windowCommand(WIN_CMD.minimize, mainWindow)} title="Minimalizovať okno aplikácie">Minimalizovať</button>
+            {mainWindow.show === 3
+              ? <button className="ghost small" onClick={() => windowCommand(WIN_CMD.restore, mainWindow)} title="Obnoviť pôvodnú veľkosť okna">Obnoviť veľkosť</button>
+              : <button className="ghost small" onClick={() => windowCommand(WIN_CMD.maximize, mainWindow)} title="Roztiahnuť okno na celú kartu">Maximalizovať</button>}
+          </>
+        )}
         {app?.upload && <button className="ghost small" disabled={!live} onClick={() => fileInput.current?.click()} title="Nahrať súbor na disk Môj počítač – prenos">Nahrať súbor</button>}
         <button className="ghost small" disabled={!live} onClick={sendCad} title="Odoslať Ctrl+Alt+Del (napr. zmena hesla, správca úloh)">Ctrl+Alt+Del</button>
         <button className="ghost small" onClick={toggleFullscreen} title="Celá obrazovka (zachytí aj klávesy ako Alt+Tab)">{fullscreen ? 'Ukončiť celú obrazovku' : 'Celá obrazovka'}</button>
@@ -389,6 +458,21 @@ export default function AppSession() {
                 </div>
               </>
             )}
+          </div>
+        </div>
+      )}
+      {phase === 'connected' && allMinimized && (
+        <div className="overlay">
+          <div className="overlay-card">
+            <h3>Minimalizované</h3>
+            <p>{mainWindows.length === 1 ? `Okno ${mainWindows[0].title} je minimalizované.` : 'Všetky okná aplikácie sú minimalizované.'}</p>
+            <div className="row">
+              {mainWindows.map((w) => (
+                <button key={w.id} className="primary" onClick={() => windowCommand(WIN_CMD.restore, w)}>
+                  {mainWindows.length === 1 ? 'Obnoviť' : `Obnoviť: ${w.title}`}
+                </button>
+              ))}
+            </div>
           </div>
         </div>
       )}

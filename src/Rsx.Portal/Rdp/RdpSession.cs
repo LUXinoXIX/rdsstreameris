@@ -15,6 +15,8 @@ public sealed record RdpResized(int Width, int Height) : RdpEvent;
 public sealed record RdpClipboard(string Text) : RdpEvent;
 public sealed record RdpPointer(int HotX, int HotY, int Width, int Height, byte[]? Bgra, bool Default) : RdpEvent;
 public sealed record RdpState(int State, uint Code, string? Message) : RdpEvent;
+/// <summary>Okno RemoteApp (Deleted = zrušené). Show: 0 skryté, 2 minimalizované, 3 maximalizované, 5 zobrazené.</summary>
+public sealed record RdpWindow(bool Deleted, uint Id, uint Owner, uint Style, uint ExStyle, int Show, int X, int Y, int W, int H, string Title) : RdpEvent;
 
 public sealed record DirtyRect(int X, int Y, int W, int H)
 {
@@ -58,6 +60,7 @@ public sealed unsafe class RdpSession : IDisposable
             OnClipboard = &OnClipboard,
             OnPointer = &OnPointer,
             OnState = &OnState,
+            OnWindow = &OnWindow,
         };
         _handle = RsxRdpNative.Create(&cb, GCHandle.ToIntPtr(_self));
         if (_handle == IntPtr.Zero) throw new InvalidOperationException("FreeRDP kontext sa nepodarilo vytvoriť.");
@@ -120,6 +123,8 @@ public sealed unsafe class RdpSession : IDisposable
     }
     public void Resize(int w, int h) { if (Connected) RsxRdpNative.Resize(_handle, w, h); }
     public void SetClipboard(string text) => RsxRdpNative.SetClipboard(_handle, text);
+    /// <summary>1 aktivovať, 2 minimalizovať, 3 maximalizovať, 4 obnoviť, 5 zavrieť.</summary>
+    public void WindowCommand(uint id, int cmd) { if (Connected) RsxRdpNative.WindowCommand(_handle, id, cmd); }
     public void Stop() { if (_handle != IntPtr.Zero) RsxRdpNative.Stop(_handle); }
 
     // ---------- Obraz ----------
@@ -273,6 +278,14 @@ public sealed unsafe class RdpSession : IDisposable
         if (state == 1) s.Connected = true;
         if (state == 2) s.Connected = false;
         s._events.Writer.TryWrite(new RdpState(state, code, Marshal.PtrToStringUTF8(message)));
+    }
+
+    [UnmanagedCallersOnly(CallConvs = new[] { typeof(CallConvCdecl) })]
+    private static void OnWindow(IntPtr user, int op, uint id, uint owner, uint style, uint exStyle, int show, int x, int y, int w, int h, IntPtr title)
+    {
+        var s = From(user);
+        if (s == null) return;
+        s._events.Writer.TryWrite(new RdpWindow(op == 1, id, owner, style, exStyle, show, x, y, w, h, Marshal.PtrToStringUTF8(title) ?? ""));
     }
 
     public void Dispose()

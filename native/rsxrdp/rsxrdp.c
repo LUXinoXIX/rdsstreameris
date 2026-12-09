@@ -91,7 +91,9 @@ typedef struct
 		UINT32 w, h;
 		BOOL visible;
 		BOOL used;
-	} windows[64];
+		UINT32 owner, style, exstyle, show;
+		char title[256];
+	} windows[128];
 	volatile LONG recompose_pending;
 	/* Podporované kreslené príkazy klienta pred vyjednaním (pozri rsx_write_pdu). */
 	BYTE order_support_default[32];
@@ -510,14 +512,39 @@ static void rsx_log_window(const char* what, const WINDOW_ORDER_INFO* oi, const 
 	          ws->windowOffsetY, ws->windowWidth, ws->windowHeight, ws->style);
 }
 
+static void rsx_emit_window(rsxContext* ctx, int32_t op, const struct rsxWindow* w)
+{
+	if (!ctx->cb.on_window)
+		return;
+	ctx->cb.on_window(ctx->user, op, (uint32_t)w->id, w->owner, w->style, w->exstyle, (int32_t)w->show, w->x, w->y,
+	                  (int32_t)w->w, (int32_t)w->h, w->title);
+}
+
 static void rsx_window_changed(rdpContext* context, const WINDOW_ORDER_INFO* oi, const WINDOW_STATE_ORDER* ws)
 {
 	rsxContext* ctx = ctx_of(context);
 	UINT32 f = oi->fieldFlags;
+	struct rsxWindow copy = { 0 };
+	BOOL have = FALSE;
 	EnterCriticalSection(&ctx->win_lock);
 	struct rsxWindow* w = rsx_find_window(ctx, oi->windowId, TRUE);
 	if (w)
 	{
+		if (f & WINDOW_ORDER_FIELD_OWNER)
+			w->owner = ws->ownerWindowId;
+		if (f & WINDOW_ORDER_FIELD_STYLE)
+		{
+			w->style = ws->style;
+			w->exstyle = ws->extendedStyle;
+		}
+		if (f & WINDOW_ORDER_FIELD_TITLE)
+		{
+			w->title[0] = '\0';
+			if (ws->titleInfo.string && ws->titleInfo.length >= 2)
+				(void)ConvertWCharNToUtf8((const WCHAR*)ws->titleInfo.string, ws->titleInfo.length / sizeof(WCHAR),
+				                          w->title, sizeof(w->title) - 1);
+			w->title[sizeof(w->title) - 1] = '\0';
+		}
 		if (f & WINDOW_ORDER_FIELD_WND_OFFSET)
 		{
 			w->x = ws->windowOffsetX;
@@ -529,25 +556,24 @@ static void rsx_window_changed(rdpContext* context, const WINDOW_ORDER_INFO* oi,
 			w->h = ws->windowHeight;
 		}
 		if (f & WINDOW_ORDER_FIELD_SHOW)
+		{
+			w->show = ws->showState;
 			w->visible = (ws->showState != 0 && ws->showState != 2); /* SW_HIDE, SW_SHOWMINIMIZED */
+		}
+		copy = *w;
+		have = TRUE;
 	}
 	LeaveCriticalSection(&ctx->win_lock);
+	if (have && (f & (WINDOW_ORDER_FIELD_OWNER | WINDOW_ORDER_FIELD_STYLE | WINDOW_ORDER_FIELD_TITLE |
+	                  WINDOW_ORDER_FIELD_SHOW | WINDOW_ORDER_FIELD_WND_OFFSET | WINDOW_ORDER_FIELD_WND_SIZE |
+	                  WINDOW_ORDER_STATE_NEW)))
+		rsx_emit_window(ctx, 0, &copy);
 	if (f & (WINDOW_ORDER_FIELD_SHOW | WINDOW_ORDER_FIELD_WND_OFFSET | WINDOW_ORDER_FIELD_WND_SIZE |
 	         WINDOW_ORDER_STATE_NEW))
-		InterlockedExchange(&ctx->recompose_pending, 1);
-	/* minimalizované okno by v prehliadači nebolo vidieť – obnovíme ho */
-	if ((f & WINDOW_ORDER_FIELD_SHOW) && ws->showState == 2 /* SW_SHOWMINIMIZED */ && ctx->rail &&
-	    ctx->rail->ClientSystemCommand)
 	{
-		RAIL_SYSCOMMAND_ORDER cmd = { 0 };
-		cmd.windowId = oi->windowId;
-		cmd.command = SC_RESTORE;
-		WLog_INFO(RSX_TAG, "RAIL window 0x%08" PRIx32 " minimized - restoring", oi->windowId);
-		ctx->rail->ClientSystemCommand(ctx->rail, &cmd);
-	}
-	if (f & (WINDOW_ORDER_FIELD_SHOW | WINDOW_ORDER_FIELD_WND_OFFSET | WINDOW_ORDER_FIELD_WND_SIZE |
-	         WINDOW_ORDER_STATE_NEW))
+		InterlockedExchange(&ctx->recompose_pending, 1);
 		rsx_schedule_refresh(ctx, 250);
+	}
 }
 
 static BOOL rsx_altsec_order_info(rdpContext* context, UINT8 orderType, const char* orderName)
@@ -611,9 +637,17 @@ static BOOL rsx_window_delete(rdpContext* context, const WINDOW_ORDER_INFO* oi)
 	rsx_log_window("delete", oi, NULL);
 	EnterCriticalSection(&ctx->win_lock);
 	struct rsxWindow* w = rsx_find_window(ctx, oi->windowId, FALSE);
+	struct rsxWindow copy = { 0 };
+	BOOL have = FALSE;
 	if (w)
+	{
+		copy = *w;
+		have = TRUE;
 		w->used = FALSE;
+	}
 	LeaveCriticalSection(&ctx->win_lock);
+	if (have)
+		rsx_emit_window(ctx, 1, &copy);
 	InterlockedExchange(&ctx->recompose_pending, 1);
 	rsx_schedule_refresh(ctx, 250);
 	return TRUE;
@@ -1549,6 +1583,47 @@ RSX_API void RSX_CALL rsx_resize(void* h, int32_t width, int32_t height)
 	EnterCriticalSection(&ctx->input_lock);
 	ctx->disp->SendMonitorLayout(ctx->disp, 1, &layout);
 	LeaveCriticalSection(&ctx->input_lock);
+}
+
+RSX_API void RSX_CALL rsx_window_command(void* h, uint32_t id, int32_t cmd)
+{
+	rsxContext* ctx = (rsxContext*)h;
+	if (!ctx->connected || !ctx->rail)
+		return;
+	EnterCriticalSection(&ctx->input_lock);
+	if (cmd == 1)
+	{
+		RAIL_ACTIVATE_ORDER act = { 0 };
+		act.windowId = id;
+		act.enabled = TRUE;
+		if (ctx->rail->ClientActivate)
+			ctx->rail->ClientActivate(ctx->rail, &act);
+	}
+	else
+	{
+		RAIL_SYSCOMMAND_ORDER sc = { 0 };
+		sc.windowId = id;
+		switch (cmd)
+		{
+			case 2: sc.command = SC_MINIMIZE; break;
+			case 3: sc.command = SC_MAXIMIZE; break;
+			case 4: sc.command = SC_RESTORE; break;
+			case 5: sc.command = SC_CLOSE; break;
+			default: sc.command = 0; break;
+		}
+		if (sc.command && ctx->rail->ClientSystemCommand)
+			ctx->rail->ClientSystemCommand(ctx->rail, &sc);
+		/* obnovené okno má dostať aj fokus */
+		if (cmd == 4 && ctx->rail->ClientActivate)
+		{
+			RAIL_ACTIVATE_ORDER act = { 0 };
+			act.windowId = id;
+			act.enabled = TRUE;
+			ctx->rail->ClientActivate(ctx->rail, &act);
+		}
+	}
+	LeaveCriticalSection(&ctx->input_lock);
+	WLog_INFO(RSX_TAG, "RAIL window 0x%08" PRIx32 " command %" PRId32, id, cmd);
 }
 
 RSX_API void RSX_CALL rsx_set_clipboard(void* h, const char* utf8)

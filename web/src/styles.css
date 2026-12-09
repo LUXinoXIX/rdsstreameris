@@ -136,3 +136,13 @@ fieldset.checks { border: 1px solid var(--border); border-radius: 8px; display: 
   .span2 { grid-column: auto; }
   .admin { flex-direction: column; } .side { width: auto; flex-direction: row; overflow-x: auto; }
 }
+
+/* Zoznam okien aplikácie v lište (viac okien alebo dialógov). */
+.window-list { display: flex; gap: 4px; margin-left: 12px; overflow-x: auto; min-width: 0; }
+.window-chip {
+  max-width: 220px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap;
+  padding: 3px 10px; font-size: 12px; border-radius: 6px; border: 1px solid var(--border, #d0d5dd);
+  background: var(--surface, #fff); color: inherit; cursor: pointer;
+}
+.window-chip:hover { background: var(--hover, #f2f4f7); }
+.window-chip.minimized { opacity: 0.6; font-style: italic; }
