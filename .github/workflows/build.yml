@@ -289,7 +289,28 @@ jobs:
           [System.Runtime.InteropServices.DllImport("user32.dll", CharSet=System.Runtime.InteropServices.CharSet.Unicode)] public static extern int GetWindowText(System.IntPtr h, System.Text.StringBuilder s, int n);
           [System.Runtime.InteropServices.DllImport("user32.dll", CharSet=System.Runtime.InteropServices.CharSet.Unicode)] public static extern int GetClassName(System.IntPtr h, System.Text.StringBuilder s, int n);
           [System.Runtime.InteropServices.DllImport("user32.dll")] public static extern bool IsWindowVisible(System.IntPtr h);
+          [System.Runtime.InteropServices.DllImport("user32.dll")] public static extern bool EnumChildWindows(System.IntPtr p, EnumProc cb, System.IntPtr l);
+          [System.Runtime.InteropServices.DllImport("user32.dll")] public static extern System.IntPtr SendMessage(System.IntPtr h, uint m, System.IntPtr w, System.IntPtr l);
+          [System.Runtime.InteropServices.DllImport("user32.dll")] public static extern bool SetForegroundWindow(System.IntPtr h);
           '@
+          function Click-Dialogs {
+            $ids = @(Get-Process mstsc -ErrorAction SilentlyContinue | ForEach-Object Id)
+            [W.U]::EnumWindows({ param($h, $l)
+              $pid2 = 0; [void][W.U]::GetWindowThreadProcessId($h, [ref]$pid2)
+              $c = New-Object Text.StringBuilder 64; [void][W.U]::GetClassName($h, $c, 64)
+              if ($ids -contains $pid2 -and [W.U]::IsWindowVisible($h) -and $c.ToString() -eq '#32770') {
+                [W.U]::EnumChildWindows($h, { param($ch, $l2)
+                  $t = New-Object Text.StringBuilder 128; [void][W.U]::GetWindowText($ch, $t, 128)
+                  $name = $t.ToString() -replace '&', ''
+                  if ($name -match '^(Connect|OK|Yes)$') {
+                    Write-Host "dialóg: klikám '$name'"
+                    [void][W.U]::SetForegroundWindow($h)
+                    [void][W.U]::SendMessage($ch, 0x00F5, [IntPtr]::Zero, [IntPtr]::Zero)
+                  }
+                  $true }, [IntPtr]::Zero) | Out-Null
+              }
+              $true }, [IntPtr]::Zero) | Out-Null
+          }
           function Show-Windows {
             $ids = @(Get-Process mstsc -ErrorAction SilentlyContinue | ForEach-Object Id)
             [W.U]::EnumWindows({ param($h, $l)
@@ -304,6 +325,7 @@ jobs:
           # potvrdiť prípadné dialógy (neznámy vydavateľ, certifikát)
           for ($i = 0; $i -lt 30; $i++) {
             Start-Sleep 2
+            Click-Dialogs
             $root = [Windows.Automation.AutomationElement]::RootElement
             $cond = New-Object Windows.Automation.PropertyCondition([Windows.Automation.AutomationElement]::ControlTypeProperty, [Windows.Automation.ControlType]::Button)
             foreach ($w in $root.FindAll([Windows.Automation.TreeScope]::Children, [Windows.Automation.Condition]::TrueCondition)) {

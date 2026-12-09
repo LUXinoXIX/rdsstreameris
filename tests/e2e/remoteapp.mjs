@@ -83,12 +83,6 @@ try {
   // maximalizácia a obnovenie cez systémové menu okna (Alt+Medzerník)
   await step('07-maximalizovane', async () => { await page.keyboard.press('Alt+Space'); await page.waitForTimeout(700); await page.keyboard.press('x'); }, 4000);
   await step('08-obnovene', async () => { await page.keyboard.press('Alt+Space'); await page.waitForTimeout(700); await page.keyboard.press('r'); }, 4000);
-  // minimalizácia – okno má zostať dostupné (nesmie zmiznúť bez možnosti obnovenia)
-  await step('09-minimalizovane', async () => { await page.keyboard.press('Alt+Space'); await page.waitForTimeout(700); await page.keyboard.press('n'); }, 5000);
-  const restore = page.locator('button', { hasText: 'Obnoviť' });
-  if (await restore.count()) await step('10-po-obnoveni', () => restore.first().click(), 4000);
-  else note('tlačidlo Obnoviť po minimalizácii nie je');
-
   // druhá karta s tou istou aplikáciou – prvá karta nesmie spadnúť
   const page2 = await page.context().newPage();
   await page2.goto(`${base}/app/notepad`);
@@ -108,6 +102,22 @@ try {
   await shot(page, '15-po-zatvoreni');
   const ended = await page.locator('.overlay', { hasText: 'Aplikácia bola ukončená' }).count();
   note(`po zatvorení aplikácie: ${await state()} => ${ended ? 'OK – čisté ukončenie' : 'CHYBA – neukázalo sa čisté ukončenie'}`);
+
+  // znova spustiť a otestovať minimalizáciu
+  const again = page.locator('button', { hasText: 'Spustiť znova' });
+  if (await again.count()) {
+    await again.first().click();
+    await page.waitForTimeout(25000);
+    await shot(page, '16-znova-spustene');
+    note(`po opätovnom spustení: ${await state()}`);
+    await page.mouse.click(640, 420);
+  }
+  // minimalizácia – okno má zostať dostupné (nesmie zmiznúť bez možnosti obnovenia)
+  await step('17-minimalizovane', async () => { await page.keyboard.press('Alt+Space'); await page.waitForTimeout(700); await page.keyboard.press('n'); }, 5000);
+  const restore = page.locator('button', { hasText: 'Obnoviť' });
+  if (await restore.count()) await step('18-po-obnoveni', () => restore.first().click(), 4000);
+  else note('tlačidlo Obnoviť po minimalizácii nie je');
+
   ok = true;
 } catch (e) {
   note(`CHYBA: ${e?.stack ?? e}`);
