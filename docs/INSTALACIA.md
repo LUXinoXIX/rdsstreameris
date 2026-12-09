@@ -25,11 +25,13 @@ Spustite `RsxPortal-Server-Setup-…exe` ako správca. Sprievodca:
 1. **Licencia** a **kontrola predpokladov** (OS, doména, RD Session Host, port 443).
 2. **Komponenty** – portál (vždy), pravidlo firewallu, voliteľne rola RD Session Host.
 3. **Active Directory** – Windows/doména (odporúčané) alebo LDAPS; AD skupina administrátorov; predvolená doména.
-4. **Web a certifikát** – DNS meno a port; self-signed (test) / odtlačok z úložiska / PFX.
+4. **Web a certifikát** – DNS meno a port. Certifikát nechajte na **Automaticky**: inštalátor nájde dôveryhodný
+   certifikát servera (napr. ten, ktorý používa RD Web) pre zadané meno. Portál potom otvárajte presne pod týmto menom.
+   Dočasný self-signed certifikát je len na skúšku – prehliadač s ním môže zablokovať spojenie s aplikáciou.
 5. **Inštalácia** – vytvorí službu `RsxPortal`, certifikát a pravidlo firewallu. RDP server sa nastaví na FQDN
    tohto servera (zmeniť sa dá v Administrácii → Systém).
 
-Logy: `C:\ProgramData\RsxPortal\logs\install.log` a Prehliadač udalostí (Application, zdroj RsxPortal). Inštalačný log Inno Setup: `%TEMP%\Setup Log*.txt`.
+Logy: `C:\ProgramData\RsxPortal\logs\` – `install.log` (inštalácia), `portal-<dátum>.log` (portál, spojenia) a `freerdp.log` (RDP jadro). Inštalačný log Inno Setup: `%TEMP%\Setup Log*.txt`.
 
 ## 4. Prvé prihlásenie a test
 
