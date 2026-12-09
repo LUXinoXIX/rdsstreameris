@@ -28,7 +28,17 @@ function Set-Prop($obj, [string] $name, $value) {
 
 # Certifikát
 $thumb = $null
-switch ($P.CertMode) {
+if ($P.CertMode -eq 'auto') {
+    . (Join-Path $PSScriptRoot 'find-cert.ps1')
+    $tc = Find-TrustedServerCert $P.HostName
+    if ($tc) {
+        $thumb = $tc.Thumbprint
+        Write-Log "Automaticky zvolený certifikát $thumb ($($tc.Subject), vydal $($tc.Issuer), do $($tc.NotAfter))"
+    } else {
+        Write-Log "UPOZORNENIE: dôveryhodný certifikát pre $($P.HostName) sa nenašiel – použije sa dočasný self-signed"
+    }
+}
+if (-not $thumb) { switch ($P.CertMode) {
     'thumbprint' {
         $thumb = ($P.Thumbprint -replace '\s', '').ToUpper()
         if (-not (Get-ChildItem Cert:\LocalMachine\My | Where-Object Thumbprint -eq $thumb)) { throw "Certifikát $thumb sa v LocalMachine\My nenašiel." }
@@ -52,7 +62,7 @@ switch ($P.CertMode) {
             Write-Log "Vytvorený self-signed certifikát $thumb pre $($names -join ', ')"
         }
     }
-}
+} }
 
 # config.json
 $portUrl = if ([int]$P.Port -eq 443) { 'https://*:443' } else { "https://*:$($P.Port)" }

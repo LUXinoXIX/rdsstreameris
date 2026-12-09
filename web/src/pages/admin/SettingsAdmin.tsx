@@ -190,12 +190,25 @@ export function SystemAdmin() {
             <tr><td>Verzia portálu</td><td>{status.version}</td></tr>
             <tr><td>Streamovacie jadro (RDP knižnica)</td><td>{status.rdpLibrary ?? <span className="bad">nenačítaná</span>}</td></tr>
             <tr><td>RDP server</td><td>{status.rdpEndpoint} <Ok v={status.rdp} /></td></tr>
+            <tr><td>HTTPS certifikát</td><td>{status.certificate?.configured
+              ? <>{status.certificate.subject} <span className="small">(vydal {status.certificate.issuer}, platný do {new Date(status.certificate.notAfter).toLocaleDateString('sk-SK')})</span>{' '}
+                  {status.certificate.selfSigned || !status.certificate.trusted
+                    ? <span className="bad">dočasný / nedôveryhodný</span> : <span className="ok">dôveryhodný</span>}</>
+              : <span className="bad">nenastavený</span>}</td></tr>
+            <tr><td>Logy</td><td className="mono small">{status.logDir}</td></tr>
             <tr><td>Overovanie</td><td>{status.authProvider}, admin skupiny: {status.adminGroups.join(', ')}</td></tr>
             <tr><td>Publikovanie RemoteApp</td><td>{status.remoteAppPublishing ? `zapnuté (${status.publishedAliases.join(', ') || 'žiadne'})` : 'vypnuté (nie je Windows)'}</td></tr>
             <tr><td>Prihlásení / aktívne spojenia</td><td>{status.loggedInUsers} / {status.activeConnections}</td></tr>
             <tr><td>Dáta</td><td className="mono small">{status.dataDir}</td></tr>
           </tbody>
         </table>
+      )}
+      {status?.certificate && (!status.certificate.configured || status.certificate.selfSigned || !status.certificate.trusted) && (
+        <div className="notice error">
+          Portál beží s dočasným alebo nedôveryhodným certifikátom. Prehliadač potom môže zablokovať spojenie s aplikáciami
+          (aplikácia zostane na „Pripájam…“). Spustite inštalátor portálu znova a na stránke HTTPS certifikát nechajte
+          voľbu „Automaticky“ – vyberie dôveryhodný certifikát servera (napr. ten, ktorý používa RD Web).
+        </div>
       )}
       <div className="row"><button onClick={loadStatus}>Obnoviť stav</button><button onClick={async () => { const r = await api.post<{ file: string }>('/api/admin/backup'); alert('Záloha: ' + r.file); }}>Zálohovať databázu</button></div>
       {msg && <div className={'notice ' + msg.kind}>{msg.text}</div>}

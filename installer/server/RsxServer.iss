@@ -52,6 +52,7 @@ Name: "rdsrole"; Description: "Nainštalovať rolu RD Session Host, ak chýba (v
 Source: "{#PortalDir}\*"; DestDir: "{app}\portal"; Flags: ignoreversion recursesubdirs createallsubdirs; Components: portal
 Source: "scripts\*.ps1"; DestDir: "{app}\scripts"; Flags: ignoreversion
 Source: "scripts\check-prereqs.ps1"; Flags: dontcopy
+Source: "scripts\find-cert.ps1"; Flags: dontcopy
 
 [Dirs]
 Name: "{commonappdata}\RsxPortal"; Flags: uninsneveruninstall
@@ -124,6 +125,7 @@ var
 begin
   SetArrayLength(Prereq, 0);
   ExtractTemporaryFile('check-prereqs.ps1');
+  ExtractTemporaryFile('find-cert.ps1');
   OutFile := ExpandConstant('{tmp}\prereq.txt');
   Exec(Psh(), '-NoProfile -ExecutionPolicy Bypass -File "' + ExpandConstant('{tmp}\check-prereqs.ps1') + '" -Out "' + OutFile + '"',
     '', SW_HIDE, ewWaitUntilTerminated, Code);
@@ -139,6 +141,7 @@ begin
   S := S + 'Práva správcu: OK' + #13#10;
   S := S + 'Člen domény: ' + YesNo(PrereqValue('domainjoined'), 'áno (' + PrereqValue('domain') + ')', 'nie – prihlásenie pôjde cez lokálne účty servera alebo LDAP', '?') + #13#10;
   S := S + 'Rola RD Session Host: ' + YesNo(PrereqValue('rdsh'), 'nainštalovaná', 'CHÝBA – zaškrtnite komponent „Nainštalovať rolu RD Session Host“ alebo ju doinštalujte', 'nedá sa zistiť (nie je server)') + #13#10;
+  S := S + 'Dôveryhodný HTTPS certifikát: ' + YesNo(PrereqValue('trustedcert'), 'nájdený – ' + PrereqValue('trustedcertinfo'), 'nenájdený – použije sa dočasný (aplikácie sa v prehliadači nemusia spustiť)', '?') + #13#10;
   S := S + 'Port 443: ' + YesNo(PrereqValue('port443free'), 'voľný', 'OBSADENÝ procesom ' + PrereqValue('port443owner') + ' – zvoľte iný port', '?') + #13#10;
   if PrereqValue('serviceexists') = '1' then
     S := S + #13#10 + 'Nájdená existujúca inštalácia – vykoná sa aktualizácia (databáza sa pred zmenou zálohuje).' + #13#10;
@@ -180,10 +183,11 @@ begin
   WebPage.Values[1] := GetPreviousData('Port', '443');
 
   CertModePage := CreateInputOptionPage(WebPage.ID, 'Web a certifikát', 'HTTPS certifikát', 'Vyberte certifikát pre portál:', True, False);
-  CertModePage.Add('Dočasný self-signed certifikát (na test; prehliadač zobrazí varovanie)');
+  CertModePage.Add('Automaticky – dôveryhodný certifikát servera z úložiska Windows (odporúčané)');
+  CertModePage.Add('Dočasný self-signed certifikát (len na test; prehliadač zobrazí varovanie a aplikácie sa nemusia spustiť)');
   CertModePage.Add('Existujúci certifikát z úložiska Windows (LocalMachine\My) – zadám odtlačok');
   CertModePage.Add('Importovať PFX súbor');
-  CertModePage.SelectedValueIndex := StrToIntDef(GetPreviousData('CertMode', '0'), 0);
+  CertModePage.SelectedValueIndex := StrToIntDef(GetPreviousData('CertModeV2', '0'), 0);
 
   CertPage := CreateInputQueryPage(CertModePage.ID, 'Web a certifikát', 'Údaje certifikátu', 'Vyplňte podľa zvolenej možnosti.');
   CertPage.Add('Odtlačok (thumbprint) certifikátu:', False);
@@ -205,7 +209,7 @@ function ShouldSkipPage(PageID: Integer): Boolean;
 begin
   Result := False;
   if (LdapPage <> nil) and (PageID = LdapPage.ID) then Result := AuthModePage.SelectedValueIndex <> 1;
-  if (CertPage <> nil) and (PageID = CertPage.ID) then Result := CertModePage.SelectedValueIndex = 0;
+  if (CertPage <> nil) and (PageID = CertPage.ID) then Result := CertModePage.SelectedValueIndex <= 1;
 end;
 
 function NextButtonClick(CurPageID: Integer): Boolean;
@@ -230,8 +234,8 @@ begin
   end
   else if CurPageID = CertPage.ID then
   begin
-    if (CertModePage.SelectedValueIndex = 1) and (Trim(CertPage.Values[0]) = '') then begin MsgBox('Zadajte odtlačok certifikátu.', mbError, MB_OK); Result := False; end;
-    if (CertModePage.SelectedValueIndex = 2) and not FileExists(Trim(CertPage.Values[1])) then begin MsgBox('PFX súbor neexistuje.', mbError, MB_OK); Result := False; end;
+    if (CertModePage.SelectedValueIndex = 2) and (Trim(CertPage.Values[0]) = '') then begin MsgBox('Zadajte odtlačok certifikátu.', mbError, MB_OK); Result := False; end;
+    if (CertModePage.SelectedValueIndex = 3) and not FileExists(Trim(CertPage.Values[1])) then begin MsgBox('PFX súbor neexistuje.', mbError, MB_OK); Result := False; end;
   end;
 end;
 
@@ -245,7 +249,7 @@ begin
   SetPreviousData(PreviousDataKey, 'LdapUpn', LdapPage.Values[2]);
   SetPreviousData(PreviousDataKey, 'HostName', WebPage.Values[0]);
   SetPreviousData(PreviousDataKey, 'Port', WebPage.Values[1]);
-  SetPreviousData(PreviousDataKey, 'CertMode', IntToStr(CertModePage.SelectedValueIndex));
+  SetPreviousData(PreviousDataKey, 'CertModeV2', IntToStr(CertModePage.SelectedValueIndex));
 end;
 
 function UpdateReadyMemo(Space, NewLine, MemoUserInfoInfo, MemoDirInfo, MemoTypeInfo, MemoComponentsInfo, MemoGroupInfo, MemoTasksInfo: String): String;
@@ -254,8 +258,13 @@ var
 begin
   S := MemoDirInfo + NewLine + NewLine + MemoComponentsInfo + NewLine + NewLine;
   S := S + 'Portál:' + NewLine + Space + 'https://' + GetHostName('') + ':' + GetPort('') + '/' + NewLine;
-  if CertModePage.SelectedValueIndex = 0 then S := S + Space + 'Certifikát: dočasný self-signed' + NewLine
-  else if CertModePage.SelectedValueIndex = 1 then S := S + Space + 'Certifikát: ' + CertPage.Values[0] + NewLine
+  if CertModePage.SelectedValueIndex = 0 then
+  begin
+    if PrereqValue('trustedcert') = '1' then S := S + Space + 'Certifikát: automaticky (' + PrereqValue('trustedcertinfo') + ')' + NewLine
+    else S := S + Space + 'Certifikát: automaticky – dôveryhodný sa nenašiel, použije sa dočasný' + NewLine;
+  end
+  else if CertModePage.SelectedValueIndex = 1 then S := S + Space + 'Certifikát: dočasný self-signed' + NewLine
+  else if CertModePage.SelectedValueIndex = 2 then S := S + Space + 'Certifikát: ' + CertPage.Values[0] + NewLine
   else S := S + Space + 'Certifikát: PFX ' + CertPage.Values[1] + NewLine;
   S := S + NewLine + 'Prihlásenie:' + NewLine;
   if AuthModePage.SelectedValueIndex = 0 then S := S + Space + 'Windows / doména' + NewLine
@@ -295,8 +304,9 @@ var
 begin
   if AuthModePage.SelectedValueIndex = 1 then AuthProvider := 'Ldap' else AuthProvider := 'Windows';
   case CertModePage.SelectedValueIndex of
-    1: CertMode := 'thumbprint';
-    2: CertMode := 'pfx';
+    0: CertMode := 'auto';
+    2: CertMode := 'thumbprint';
+    3: CertMode := 'pfx';
   else
     CertMode := 'selfsigned';
   end;

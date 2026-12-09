@@ -105,6 +105,8 @@ public sealed partial class NativeTunnelHandler(TunnelRegistry registry, DataPat
         try
         {
             await Send(new GuacInstruction("", tunnel.Id).ToString());
+            log.LogInformation("RDP {App}/{User}: pripájam na {Host}:{Port} ({Security}), RemoteApp {Alias}, {W}x{H}",
+                app.Id, user.RdpUsername, sys.RdpHost, sys.RdpPort, sys.RdpSecurity, app.Alias, req.Width, req.Height);
             session.Start(BuildOptions(app, sys, user, password, req, drivePath));
 
             // ---------- Prehliadač → RDP ----------
@@ -224,6 +226,7 @@ public sealed partial class NativeTunnelHandler(TunnelRegistry registry, DataPat
                                 break;
                             case RdpState st when st.State == 1:
                                 everConnected = true;
+                                log.LogInformation("RDP {App}/{User}: pripojené", app.Id, user.RdpUsername);
                                 if (drivePath != null && app.Upload) await SendI("filesystem", "0", sys.DriveName);
                                 if (drivePath != null && app.Download) watcher = StartDownloadWatcher(drivePath);
                                 break;

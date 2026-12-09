@@ -26,6 +26,17 @@ var builder = WebApplication.CreateBuilder(new WebApplicationOptions
 builder.Configuration.AddJsonFile(Path.Combine(paths.DataDir, "config.json"), optional: true, reloadOnChange: false);
 builder.Configuration.AddEnvironmentVariables("RSX_");
 builder.Host.UseWindowsService(o => o.ServiceName = "RsxPortal");
+builder.Logging.AddProvider(new FileLoggerProvider(paths.LogDir));
+
+// Log natívneho RDP jadra (FreeRDP/WinPR) do súboru – WinPR číta tieto premenné pri prvom použití knižnice.
+// Úroveň sa dá zmeniť v config.json: "Portal": { "RdpLogLevel": "DEBUG" }.
+if (Environment.GetEnvironmentVariable("WLOG_APPENDER") == null)
+{
+    Environment.SetEnvironmentVariable("WLOG_APPENDER", "FILE");
+    Environment.SetEnvironmentVariable("WLOG_LEVEL", builder.Configuration["Portal:RdpLogLevel"] ?? "INFO");
+    Environment.SetEnvironmentVariable("WLOG_FILEAPPENDER_OUTPUT_FILE_PATH", paths.LogDir);
+    Environment.SetEnvironmentVariable("WLOG_FILEAPPENDER_OUTPUT_FILE_NAME", "freerdp.log");
+}
 
 builder.Services.Configure<PortalOptions>(builder.Configuration.GetSection(PortalOptions.Section));
 builder.Services.PostConfigure<PortalOptions>(o =>
@@ -117,6 +128,9 @@ builder.WebHost.ConfigureKestrel((ctx, k) =>
     {
         cert = X509CertificateLoader.LoadPkcs12FromFile(o.CertificatePfx, o.CertificatePfxPassword);
     }
+    HttpsCertificateInfo.Set(cert);
+    // Len HTTP/1.1: WebSocket cez HTTP/2 (RFC 8441) robí problémy s niektorými prehliadačmi, proxy a antivírusmi.
+    k.ConfigureEndpointDefaults(l => l.Protocols = Microsoft.AspNetCore.Server.Kestrel.Core.HttpProtocols.Http1);
     if (cert != null)
         k.ConfigureHttpsDefaults(h => { h.ServerCertificate = cert; h.SslProtocols = System.Security.Authentication.SslProtocols.Tls12 | System.Security.Authentication.SslProtocols.Tls13; });
     k.Limits.MaxRequestBodySize = 10 * 1024 * 1024;

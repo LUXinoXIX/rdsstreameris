@@ -114,8 +114,31 @@ export default function AppSession() {
       el.style.cursor = `url(${canvas.toDataURL('image/png')}) ${x} ${y}, auto`;
     };
 
+    // Ochrana pred nekonečným „Pripájam…“: 1) WebSocket sa musí otvoriť do 15 s, 2) RDP sa musí pripojiť do 90 s.
+    let tunnelOpen = false;
+    let connectedOnce = false;
+    const failWith = async (text: string) => {
+      if (clientRef.current !== client) return;
+      // Ak portál medzitým stratil prihlásenie (napr. reštart služby), api.get presmeruje na prihlásenie.
+      try { await api.get('/api/me'); } catch { return; }
+      if (clientRef.current !== client) return;
+      setPhase('error');
+      setMessage(text);
+      client.disconnect();
+    };
+    const wsTimer = window.setTimeout(() => {
+      if (!tunnelOpen) failWith('Prehliadač sa nevie spojiť so streamovacou službou portálu (WebSocket). ' +
+        'Najčastejšia príčina je nedôveryhodný (dočasný) certifikát portálu, alebo antivírus či proxy, ktoré kontrolujú HTTPS. ' +
+        'Správca nájde podrobnosti v Administrácii → Systém.');
+    }, 15000);
+    const rdpTimer = window.setTimeout(() => {
+      if (tunnelOpen && !connectedOnce) failWith('Server aplikácií neodpovedá. Skúste to o chvíľu znova; ak problém trvá, kontaktujte správcu (log: C:\\ProgramData\\RsxPortal\\logs).');
+    }, 90000);
+
     client.onstatechange = (s: number) => {
       if (clientRef.current !== client) return;
+      if (s >= 2) tunnelOpen = true;
+      if (s === 3) connectedOnce = true;
       if (s === 3) { setPhase('connected'); fit(); syncClipboardToRemote(); }
       if (s === 5) setPhase((p) => (p === 'error' ? p : 'disconnected'));
     };
@@ -188,6 +211,8 @@ export default function AppSession() {
     const onUnload = () => client.disconnect();
     window.addEventListener('beforeunload', onUnload);
     return () => {
+      window.clearTimeout(wsTimer);
+      window.clearTimeout(rdpTimer);
       ro.disconnect();
       window.removeEventListener('focus', onFocus);
       window.removeEventListener('blur', onBlur);

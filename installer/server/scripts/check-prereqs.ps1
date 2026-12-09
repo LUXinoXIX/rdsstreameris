@@ -20,6 +20,14 @@ if ($r.isserver -eq 1) {
     $r.rdsh = [int]($f -and $f.Installed)
 } else { $r.rdsh = -1 }
 
+# Dôveryhodný certifikát pre meno servera (automatický výber v inštalátore)
+. (Join-Path $PSScriptRoot 'find-cert.ps1')
+$tc = Find-TrustedServerCert $r.fqdn
+if ($tc) {
+    $r.trustedcert = 1
+    $r.trustedcertinfo = "$($tc.Subject), vydal $($tc.Issuer -replace '^CN=([^,]+).*$','$1'), platný do $($tc.NotAfter.ToString('d. M. yyyy'))"
+} else { $r.trustedcert = 0 }
+
 # Port 443
 $p = Get-NetTCPConnection -LocalPort 443 -State Listen
 $r.port443free = [int](-not $p)

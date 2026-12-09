@@ -145,19 +145,22 @@ public static class PortalApi
         });
 
         // WebSocket tunel – natívna RDP brána (FreeRDP) v procese portálu.
-        app.Map("/api/tunnel", async (HttpContext http, PortalDb db, CredentialVault vault, Rsx.Portal.Rdp.NativeTunnelHandler handler) =>
+        app.Map("/api/tunnel", async (HttpContext http, PortalDb db, CredentialVault vault, Rsx.Portal.Rdp.NativeTunnelHandler handler, ILoggerFactory lf) =>
         {
+            var tlog = lf.CreateLogger("Tunnel");
+            tlog.LogInformation("Žiadosť o spojenie {App} od {User} ({Ip}), WebSocket={Ws}, protokol {Proto}",
+                http.Request.Query["app"].ToString(), http.User.Identity?.Name, http.Connection.RemoteIpAddress, http.WebSockets.IsWebSocketRequest, http.Request.Protocol);
             if (!http.WebSockets.IsWebSocketRequest) { http.Response.StatusCode = 400; return; }
             if (http.User.Identity?.IsAuthenticated != true) { http.Response.StatusCode = 401; return; }
             var origin = http.Request.Headers.Origin.ToString();
             if (!string.IsNullOrEmpty(origin) && !string.Equals(new Uri(origin).Authority, http.Request.Host.Value, StringComparison.OrdinalIgnoreCase))
-            { http.Response.StatusCode = 403; return; }
+            { tlog.LogWarning("Spojenie odmietnuté: Origin {Origin} nesedí s adresou {Host}", origin, http.Request.Host.Value); http.Response.StatusCode = 403; return; }
 
             var q = http.Request.Query;
             var a = db.GetApp(q["app"].ToString());
-            if (a == null || !CanUse(http.User, a)) { http.Response.StatusCode = 404; return; }
+            if (a == null || !CanUse(http.User, a)) { tlog.LogWarning("Spojenie odmietnuté: aplikácia neexistuje alebo na ňu používateľ nemá právo"); http.Response.StatusCode = 404; return; }
             var cred = vault.Get(http.User.FindFirstValue(AuthService.SessionClaim)!);
-            if (cred == null) { http.Response.StatusCode = 401; return; }
+            if (cred == null) { tlog.LogWarning("Spojenie odmietnuté: heslo pre RDP nie je v pamäti (treba sa prihlásiť znova)"); http.Response.StatusCode = 401; return; }
 
             int Int(string k, int def, int min, int max) => int.TryParse(q[k], out var v) ? Math.Clamp(v, min, max) : def;
             var req = new ConnectionRequest(

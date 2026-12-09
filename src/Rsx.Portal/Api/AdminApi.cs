@@ -157,6 +157,8 @@ public static partial class AdminApi
                 adminGroups = o.Value.AdminGroups,
                 dataDir = paths.DataDir,
                 os = Environment.OSVersion.VersionString,
+                certificate = HttpsCertificateInfo.Current,
+                logDir = paths.LogDir,
             });
         });
 
