@@ -280,6 +280,16 @@ jobs:
           redirectprinters:i:0
           drivestoredirect:s:
           "@ -replace '(?m)^\s+', '' | Out-File "$env:RUNNER_TEMP\ref.rdp" -Encoding ascii
+          # diagnostický TLS proxy medzi mstsc a serverom (bez NLA), zaznamená schopnosti, ktoré mstsc posiela
+          $rdpTcp = 'HKLM:\SYSTEM\CurrentControlSet\Control\Terminal Server\WinStations\RDP-Tcp'
+          Set-ItemProperty $rdpTcp -Name UserAuthentication -Value 0 -Type DWord
+          $ossl = 'C:\Program Files\Git\usr\bin\openssl.exe'
+          & $ossl req -x509 -newkey rsa:2048 -nodes -keyout "$env:RUNNER_TEMP\mk.pem" -out "$env:RUNNER_TEMP\mc.pem" -subj '/CN=mitm' -days 1 2>&1 | Out-Null
+          $mitm = Start-Process python -ArgumentList @("tests\tools\rdp_mitm.py", '3390', '127.0.0.1', '3389', "$env:RUNNER_TEMP\mc.pem", "$env:RUNNER_TEMP\mk.pem", '75') -PassThru `
+            -RedirectStandardOutput "$env:RUNNER_TEMP\mitm.log" -RedirectStandardError "$env:RUNNER_TEMP\mitm-err.log"
+          Start-Sleep 2
+          (Get-Content "$env:RUNNER_TEMP\ref.rdp") -replace 'full address:s:127.0.0.1', "full address:s:127.0.0.1:3390`r`nenablecredsspsupport:i:0" | Out-File "$env:RUNNER_TEMP\ref.rdp" -Encoding ascii
+          cmdkey /generic:TERMSRV/127.0.0.1:3390 /user:"$env:COMPUTERNAME\$env:TEST_USER" /pass:"$env:TEST_PASS" | Out-Null
           $p = Start-Process mstsc -ArgumentList "`"$env:RUNNER_TEMP\ref.rdp`"" -PassThru
           Add-Type -AssemblyName UIAutomationClient, UIAutomationTypes, System.Windows.Forms, System.Drawing
           Add-Type -Namespace W -Name U -MemberDefinition @'
@@ -349,6 +359,12 @@ jobs:
           Write-Host "===IMG mstsc-plocha $([Convert]::ToBase64String($ms.ToArray())) IMG==="
           Stop-Process -Name mstsc -Force -ErrorAction SilentlyContinue
           cmdkey /delete:TERMSRV/127.0.0.1 | Out-Null
+          cmdkey /delete:TERMSRV/127.0.0.1:3390 | Out-Null
+          Start-Sleep 3
+          Write-Host '===== MITM (mstsc -> server) ====='
+          Get-Content "$env:RUNNER_TEMP\mitm.log", "$env:RUNNER_TEMP\mitm-err.log" -ErrorAction SilentlyContinue | Select-Object -First 120
+          Write-Host '===== náš klient: confirm active ====='
+          Select-String -Path "$env:RUNNER_TEMP\rsxdata\logs\freerdp.log" -Pattern 'confirm active caps hex|demand active|confirm active:' -ErrorAction SilentlyContinue | Select-Object -First 8 | ForEach-Object { $_.Line }
 
       - name: Zozbierať logy
         if: always()

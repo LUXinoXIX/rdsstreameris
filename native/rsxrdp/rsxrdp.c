@@ -827,6 +827,12 @@ static void rsx_inspect_caps(rsxContext* ctx, BYTE* b, size_t n, BOOL outgoing)
 	if (!c)
 		return;
 	const char* dir = outgoing ? "confirm active" : "demand active";
+	if (outgoing)
+	{
+		char full[4200];
+		rsx_hex(full, sizeof(full), c - 4, (size_t)(end - (c - 4)) > 2000 ? 2000 : (size_t)(end - (c - 4)));
+		WLog_INFO(RSX_TAG, "confirm active caps hex: %s", full);
+	}
 	while (c + 4 <= end)
 	{
 		const UINT16 type = (UINT16)(c[0] | (c[1] << 8));
