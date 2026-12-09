@@ -41,6 +41,10 @@ if (Environment.GetEnvironmentVariable("WLOG_APPENDER") == null)
     Environment.SetEnvironmentVariable("WLOG_LEVEL", builder.Configuration["Portal:RdpLogLevel"] ?? "INFO");
     Environment.SetEnvironmentVariable("WLOG_FILEAPPENDER_OUTPUT_FILE_PATH", paths.LogDir);
     Environment.SetEnvironmentVariable("WLOG_FILEAPPENDER_OUTPUT_FILE_NAME", "freerdp.log");
+    // Diagnostika RemoteApp: schopnosti spojenia a okenné príkazy servera (dá sa vypnúť v config.json "Portal:RdpLogFilter": "").
+    var filter = builder.Configuration["Portal:RdpLogFilter"]
+        ?? "com.freerdp.core.capabilities:TRACE,com.freerdp.core.window:TRACE,com.freerdp.core.update:DEBUG,com.freerdp.core.orders:DEBUG";
+    if (!string.IsNullOrWhiteSpace(filter)) Environment.SetEnvironmentVariable("WLOG_FILTER", filter);
 }
 
 builder.Services.Configure<PortalOptions>(builder.Configuration.GetSection(PortalOptions.Section));

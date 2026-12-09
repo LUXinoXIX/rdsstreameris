@@ -281,6 +281,14 @@ static UINT rsx_rail_exec_result(RailClientContext* rail, const RAIL_EXEC_RESULT
 {
 	rsxContext* ctx = (rsxContext*)rail->custom;
 	WLog_INFO(RSX_TAG, "RAIL exec result: %" PRIu16 " (raw 0x%08" PRIx32 ")", r->execResult, r->rawResult);
+	{
+		rdpSettings* st = ctx->common.context.settings;
+		WLog_INFO(RSX_TAG, "RAIL settings: mode=%d supportLevel=0x%08" PRIx32 " wndSupportLevel=0x%08" PRIx32 " hidef=%d gfx=%d",
+		          freerdp_settings_get_bool(st, FreeRDP_RemoteApplicationMode),
+		          freerdp_settings_get_uint32(st, FreeRDP_RemoteApplicationSupportLevel),
+		          freerdp_settings_get_uint32(st, FreeRDP_RemoteWndSupportLevel),
+		          freerdp_settings_get_bool(st, FreeRDP_HiDefRemoteApp), ctx->gfx != NULL);
+	}
 	if (r->execResult == RAIL_EXEC_S_OK)
 	{
 		ctx->rail_retries = 0;
@@ -929,6 +937,7 @@ RSX_API int32_t RSX_CALL rsx_run(void* h, const rsx_params* p)
 		freerdp_settings_set_bool(s, FreeRDP_RemoteAppLanguageBarSupported, TRUE);
 		/* HiDef RemoteApp (ako mstsc): okná prichádzajú cez RDPGFX a skladáme ich podľa window orders. */
 		freerdp_settings_set_bool(s, FreeRDP_HiDefRemoteApp, TRUE);
+		freerdp_settings_set_bool(s, FreeRDP_AllowUnanouncedOrdersFromServer, TRUE);
 		set_str(s, FreeRDP_RemoteApplicationProgram, p->remote_app);
 		set_str(s, FreeRDP_RemoteApplicationName, p->remote_app);
 		if (p->remote_app_args && *p->remote_app_args)
