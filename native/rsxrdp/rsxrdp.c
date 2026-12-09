@@ -61,6 +61,7 @@ typedef struct
 	rsx_callbacks cb;
 	void* user;
 	CRITICAL_SECTION fb_lock;
+	BOOL paint_open; /* BeginPaint drží fb_lock; EndPaint ho pustí len ak bol naozaj vzatý */
 	CRITICAL_SECTION input_lock;
 	HANDLE stop_event;
 	RailClientContext* rail;
@@ -157,6 +158,7 @@ static BOOL rsx_begin_paint(rdpContext* context)
 	rsxContext* ctx = ctx_of(context);
 	rdpGdi* gdi = context->gdi;
 	EnterCriticalSection(&ctx->fb_lock);
+	ctx->paint_open = TRUE;
 	gdi->primary->hdc->hwnd->invalid->null = TRUE;
 	gdi->primary->hdc->hwnd->ninvalid = 0;
 	return TRUE;
@@ -166,6 +168,11 @@ static BOOL rsx_end_paint(rdpContext* context)
 {
 	rsxContext* ctx = ctx_of(context);
 	rdpGdi* gdi = context->gdi;
+	/* FreeRDP volá EndPaint aj bez BeginPaint (napr. gdi_resize_ex pri zmene veľkosti). Bez tejto kontroly
+	 * by sme pustili fb_lock, ktorý nedržíme, a čítanie framebuffera by bežalo súčasne s jeho realokáciou. */
+	if (!ctx->paint_open)
+		return TRUE;
+	ctx->paint_open = FALSE;
 	HGDI_RGN inv = gdi->primary->hdc->hwnd->invalid;
 	int32_t x = 0, y = 0, w = 0, h = 0;
 	BOOL dirty = !inv->null;
@@ -1009,8 +1016,14 @@ static BOOL VCAPITYPE rsx_spy_entry(PCHANNEL_ENTRY_POINTS_EX pEntryPoints, PVOID
 	return rc == CHANNEL_RC_OK;
 }
 
+/* FreeRDP odmietne druhý kanál s tou istou vstupnou funkciou, preto má každý kanál vlastnú. */
+static BOOL VCAPITYPE rsx_spy_entry2(PCHANNEL_ENTRY_POINTS_EX pEntryPoints, PVOID pInitHandle)
+{
+	return rsx_spy_entry(pEntryPoints, pInitHandle);
+}
+
 /* Pozn.: štruktúra kanála žije do konca procesu (malá diagnostická alokácia na spojenie). */
-static void rsx_load_spy_channel(rdpContext* context, const char* name)
+static void rsx_load_spy_channel(rdpContext* context, const char* name, BOOL second)
 {
 	rsxSpyChannel* ch = (rsxSpyChannel*)calloc(1, sizeof(rsxSpyChannel));
 	if (!ch)
@@ -1018,7 +1031,8 @@ static void rsx_load_spy_channel(rdpContext* context, const char* name)
 	strncpy_s(ch->def.name, sizeof(ch->def.name), name, _TRUNCATE);
 	ch->def.options = CHANNEL_OPTION_INITIALIZED | CHANNEL_OPTION_ENCRYPT_RDP | CHANNEL_OPTION_COMPRESS_RDP |
 	                  CHANNEL_OPTION_SHOW_PROTOCOL;
-	const int rc = freerdp_channels_client_load_ex(context->channels, context->settings, rsx_spy_entry, ch);
+	const int rc = freerdp_channels_client_load_ex(context->channels, context->settings,
+	                                              second ? rsx_spy_entry2 : rsx_spy_entry, ch);
 	WLog_INFO(RSX_TAG, "channel %s load -> %d", name, rc);
 }
 
@@ -1044,8 +1058,8 @@ static BOOL rsx_load_channels(freerdp* instance)
 		const char* spy = getenv("RSX_RAIL_EXTRA_CHANNELS");
 		if (!(spy && strcmp(spy, "0") == 0))
 		{
-			rsx_load_spy_channel(context, "rail_wi");
-			rsx_load_spy_channel(context, "rail_ri");
+			rsx_load_spy_channel(context, "rail_wi", FALSE);
+			rsx_load_spy_channel(context, "rail_ri", TRUE);
 		}
 	}
 	return TRUE;
