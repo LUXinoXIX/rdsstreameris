@@ -34,8 +34,10 @@ try {
   note('prihlásený');
 
   await page.goto(`${base}/app/notepad`);
-  for (const s of [5, 10, 20]) {
-    await page.waitForTimeout(s === 5 ? 5000 : (s === 10 ? 5000 : 10000));
+  // prvé prihlásenie na čerstvom stroji trvá (Preparing Windows), preto dlhšie čakanie
+  let prev = 0;
+  for (const s of [15, 35, 60]) {
+    await page.waitForTimeout((s - prev) * 1000); prev = s;
     await shot(page, `01-po-${s}s`);
     note(`stav po ${s}s: ${await page.getAttribute('.dot', 'class').catch(() => '?')}, overlay: ${await page.locator('.overlay').count() ? await page.locator('.overlay').innerText() : 'žiadny'}`);
   }

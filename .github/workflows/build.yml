@@ -209,7 +209,7 @@ jobs:
             Portal = @{
               AuthProvider = 'Demo'
               AdminGroups = @('RSX-Admins')
-              RdpLogLevel = 'DEBUG'
+              RdpLogLevel = 'TRACE'
               DemoUsers = @(@{ Username = $env:TEST_USER; Password = $env:TEST_PASS; Groups = @('RSX-Admins') })
               InitialSystem = @{ RdpHost = '127.0.0.1'; RdpDomain = $env:COMPUTERNAME }
             }
@@ -250,8 +250,8 @@ jobs:
           Write-Host '===== portal log ====='
           Get-Content "$env:RUNNER_TEMP\rsxdata\logs\portal-*.log" -Tail 80 -ErrorAction SilentlyContinue
           Write-Host '===== freerdp (výber) ====='
-          Select-String -Path "$env:RUNNER_TEMP\rsxdata\logs\freerdp.log" -Pattern 'com.rsx.rdp|ERROR|WARN|core.window|WindowCreate|WindowUpdate|Window order|wndSupport|RemoteWnd|railSupport|MapSurface|CreateSurface|ERRINFO' -ErrorAction SilentlyContinue |
-            Select-Object -Last 250 | ForEach-Object { $_.Line }
+          Select-String -Path "$env:RUNNER_TEMP\rsxdata\logs\freerdp.log" -Pattern 'com.rsx.rdp|ERROR|WARN|core.window|[Ww]indow|[Oo]rder|wndSupport|RemoteWnd|railSupport|MapSurface|CreateSurface|ERRINFO|fastpath|capabilit' -ErrorAction SilentlyContinue |
+            Where-Object { $_.Line -notmatch 'input_skip|cliprdr|rdpdr|nla|nego' } | Select-Object -Last 400 | ForEach-Object { $_.Line }
           Write-Host '===== LSM ====='
           Get-Content e2e-out\lsm-events.txt -TotalCount 80 -ErrorAction SilentlyContinue
 
