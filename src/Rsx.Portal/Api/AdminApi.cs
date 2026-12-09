@@ -94,6 +94,21 @@ public static partial class AdminApi
             return Results.Ok();
         });
 
+        // ---------- HTTPS certifikát (.pfx / .p12) ----------
+        admin.MapPost("/certificate", async (HttpRequest req, DataPaths paths, PortalDb db, ClaimsPrincipal u) =>
+        {
+            var form = await req.ReadFormAsync();
+            var file = form.Files.FirstOrDefault();
+            if (file == null || file.Length == 0) return Results.BadRequest(new { message = "Vyberte súbor .pfx alebo .p12." });
+            if (file.Length > 256 * 1024) return Results.BadRequest(new { message = "Súbor je príliš veľký (max. 256 kB)." });
+            using var ms = new MemoryStream();
+            await file.CopyToAsync(ms);
+            var r = HttpsCertificate.Import(ms.ToArray(), form["password"].ToString(), req.Host.Host, paths);
+            if (!r.Ok) return Results.BadRequest(new { message = r.Message });
+            db.Audit(u.Identity!.Name, null, "admin.certificate_imported", r.Message);
+            return Results.Ok(new { message = r.Message, warnings = r.Warnings });
+        }).DisableAntiforgery();
+
         // ---------- Branding ----------
         admin.MapPost("/branding/{kind}", async (string kind, HttpRequest req, PortalDb db, ClaimsPrincipal u) =>
         {

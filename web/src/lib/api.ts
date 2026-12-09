@@ -26,9 +26,10 @@ export const api = {
   put: <T>(url: string, body: unknown) =>
     fetch(url, { method: 'PUT', headers, body: JSON.stringify(body), credentials: 'same-origin' }).then((r) => handle<T>(r)),
   del: <T>(url: string) => fetch(url, { method: 'DELETE', headers: { 'X-RSX': '1' }, credentials: 'same-origin' }).then((r) => handle<T>(r)),
-  upload: <T>(url: string, file: File) => {
+  upload: <T>(url: string, file: File, fields?: Record<string, string>) => {
     const fd = new FormData();
     fd.append('file', file);
+    for (const [k, v] of Object.entries(fields ?? {})) fd.append(k, v);
     return fetch(url, { method: 'POST', headers: { 'X-RSX': '1' }, body: fd, credentials: 'same-origin' }).then((r) => handle<T>(r));
   },
 };

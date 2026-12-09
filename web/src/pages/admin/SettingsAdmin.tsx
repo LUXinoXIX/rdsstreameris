@@ -176,6 +176,26 @@ export function SystemAdmin() {
   const { settings, setSettings, save, msg } = useSettings();
   const [status, setStatus] = useState<any>(null);
   const loadStatus = () => api.get('/api/admin/status').then(setStatus);
+  const [certFile, setCertFile] = useState<File | null>(null);
+  const [certPassword, setCertPassword] = useState('');
+  const [certBusy, setCertBusy] = useState(false);
+  const [certMsg, setCertMsg] = useState<{ kind: string; text: string; warnings?: string[] } | null>(null);
+  const importCert = async () => {
+    if (!certFile) return;
+    setCertBusy(true);
+    setCertMsg(null);
+    try {
+      const r = await api.upload<{ message: string; warnings: string[] }>('/api/admin/certificate', certFile, { password: certPassword });
+      setCertMsg({ kind: r.warnings.length ? 'warn' : 'ok', text: r.message + ' Obnovte stránku (F5).', warnings: r.warnings });
+      setCertFile(null);
+      setCertPassword('');
+      loadStatus();
+    } catch (e) {
+      setCertMsg({ kind: 'error', text: (e as Error).message });
+    } finally {
+      setCertBusy(false);
+    }
+  };
   useEffect(() => { loadStatus(); }, []);
   if (!settings) return null;
   const s = settings.system;
@@ -206,10 +226,24 @@ export function SystemAdmin() {
       {status?.certificate && (!status.certificate.configured || status.certificate.selfSigned || !status.certificate.trusted) && (
         <div className="notice error">
           Portál beží s dočasným alebo nedôveryhodným certifikátom. Prehliadač potom môže zablokovať spojenie s aplikáciami
-          (aplikácia zostane na „Pripájam…“). Spustite inštalátor portálu znova a na stránke HTTPS certifikát nechajte
-          voľbu „Automaticky“ – vyberie dôveryhodný certifikát servera (napr. ten, ktorý používa RD Web).
+          (aplikácia zostane na „Pripájam…“). Nahrajte dôveryhodný certifikát nižšie (.pfx / .p12), alebo spustite inštalátor znova s voľbou „Automaticky“.
         </div>
       )}
+      <h3>HTTPS certifikát portálu</h3>
+      <p className="small">Nahrajte certifikát vo formáte <b>.pfx</b> alebo <b>.p12</b> (je to ten istý formát PKCS#12) so súkromným kľúčom.
+        Certifikát sa uloží do úložiska servera (LocalMachine\My) a portál ho začne používať hneď, bez reštartu.</p>
+      <div className="form-grid">
+        <label>Súbor certifikátu<input type="file" accept=".pfx,.p12,application/x-pkcs12" onChange={(e) => setCertFile(e.target.files?.[0] ?? null)} /></label>
+        <label>Heslo k súboru<input type="password" autoComplete="new-password" value={certPassword} onChange={(e) => setCertPassword(e.target.value)} /></label>
+      </div>
+      <div className="row"><button className="primary" disabled={!certFile || certBusy} onClick={importCert}>{certBusy ? 'Importujem…' : 'Importovať certifikát'}</button></div>
+      {certMsg && (
+        <div className={'notice ' + certMsg.kind}>
+          {certMsg.text}
+          {certMsg.warnings?.length ? <ul>{certMsg.warnings.map((w) => <li key={w}>{w}</li>)}</ul> : null}
+        </div>
+      )}
+
       <div className="row"><button onClick={loadStatus}>Obnoviť stav</button><button onClick={async () => { const r = await api.post<{ file: string }>('/api/admin/backup'); alert('Záloha: ' + r.file); }}>Zálohovať databázu</button></div>
       {msg && <div className={'notice ' + msg.kind}>{msg.text}</div>}
       <div className="form-grid">

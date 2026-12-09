@@ -133,11 +133,11 @@ builder.WebHost.ConfigureKestrel((ctx, k) =>
     {
         cert = X509CertificateLoader.LoadPkcs12FromFile(o.CertificatePfx, o.CertificatePfxPassword);
     }
-    HttpsCertificateInfo.Set(cert);
+    HttpsCertificate.Set(cert);
     // Len HTTP/1.1: WebSocket cez HTTP/2 (RFC 8441) robí problémy s niektorými prehliadačmi, proxy a antivírusmi.
     k.ConfigureEndpointDefaults(l => l.Protocols = Microsoft.AspNetCore.Server.Kestrel.Core.HttpProtocols.Http1);
     if (cert != null)
-        k.ConfigureHttpsDefaults(h => { h.ServerCertificate = cert; h.SslProtocols = System.Security.Authentication.SslProtocols.Tls12 | System.Security.Authentication.SslProtocols.Tls13; });
+        k.ConfigureHttpsDefaults(h => { h.ServerCertificateSelector = (_, _) => HttpsCertificate.Current; h.SslProtocols = System.Security.Authentication.SslProtocols.Tls12 | System.Security.Authentication.SslProtocols.Tls13; });
     k.Limits.MaxRequestBodySize = 10 * 1024 * 1024;
 });
 
