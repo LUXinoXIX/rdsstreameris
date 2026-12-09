@@ -988,6 +988,7 @@ static VOID VCAPITYPE rsx_spy_init_event(LPVOID user, LPVOID pInitHandle, UINT e
 	WINPR_UNUSED(dataLength);
 	if (!ch)
 		return;
+	WLog_INFO(RSX_TAG, "channel %s init event %" PRIu32, ch->def.name, event);
 	if (event == CHANNEL_EVENT_CONNECTED)
 	{
 		const UINT rc = ch->ep.pVirtualChannelOpenEx(pInitHandle, &ch->open_handle, ch->def.name, rsx_spy_open_event);
@@ -1076,6 +1077,16 @@ static BOOL rsx_post_connect(freerdp* instance)
 	if (context->update->primary)
 		context->update->primary->OrderInfo = rsx_diag_primary;
 
+	{
+		const UINT32 cnt = freerdp_settings_get_uint32(context->settings, FreeRDP_ChannelCount);
+		for (UINT32 i = 0; i < cnt; i++)
+		{
+			const CHANNEL_DEF* d =
+			    (const CHANNEL_DEF*)freerdp_settings_get_pointer_array(context->settings, FreeRDP_ChannelDefArray, i);
+			if (d)
+				WLog_INFO(RSX_TAG, "static channel %" PRIu32 ": %s options 0x%08" PRIx32, i, d->name, d->options);
+		}
+	}
 	ctx->connected = TRUE;
 	if (ctx->cb.on_resize)
 		ctx->cb.on_resize(ctx->user, (int32_t)context->gdi->width, (int32_t)context->gdi->height);
