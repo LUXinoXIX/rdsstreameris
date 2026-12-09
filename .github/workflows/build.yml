@@ -250,6 +250,16 @@ jobs:
           for ($i = 0; $i -lt 40; $i++) { Start-Sleep 2; try { if ((Invoke-WebRequest http://127.0.0.1:5080/login -UseBasicParsing -TimeoutSec 3).StatusCode -eq 200) { break } } catch { } }
           $env:SHOT_PREFIX = 'legacy-'
           node tests/e2e/remoteapp.mjs
+          # experiment: celá relácia s Notepadom ako shellom (bez RemoteApp)
+          Stop-Process $portal -Force -ErrorAction SilentlyContinue; Start-Sleep 3
+          $sid = (qwinsta rsxtest 2>$null | Select-String 'rsxtest' | ForEach-Object { ($_.Line.Trim() -split '\s+') | Where-Object { $_ -match '^\d+$' } | Select-Object -First 1 }) | Select-Object -First 1
+          if ($sid) { Write-Host "odhlasujem reláciu $sid"; logoff $sid; Start-Sleep 5 }
+          $env:RSX_RAIL_MODE = 'shell'; $env:RSX_SHELL_EXE = 'C:\Windows\System32\notepad.exe'
+          $portal = Start-Process -FilePath "$pwd\portal\RsxPortal.exe" -WorkingDirectory "$pwd\portal" -PassThru `
+            -RedirectStandardOutput "$env:RUNNER_TEMP\portal-stdout3.log" -RedirectStandardError "$env:RUNNER_TEMP\portal-stderr3.log"
+          for ($i = 0; $i -lt 40; $i++) { Start-Sleep 2; try { if ((Invoke-WebRequest http://127.0.0.1:5080/login -UseBasicParsing -TimeoutSec 3).StatusCode -eq 200) { break } } catch { } }
+          $env:SHOT_PREFIX = 'shell-'
+          node tests/e2e/remoteapp.mjs
           Write-Host "Portál po teste ukončený: $($portal.HasExited) (kód $($portal.ExitCode))"
           exit $code
 

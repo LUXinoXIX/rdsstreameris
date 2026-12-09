@@ -961,6 +961,8 @@ RSX_API int32_t RSX_CALL rsx_run(void* h, const rsx_params* p)
 	/* RSX_RAIL_MODE=legacy: starý režim bez RDPGFX/HiDef (na porovnanie a ako záloha). */
 	const char* rail_mode = getenv("RSX_RAIL_MODE");
 	const BOOL legacy = rail_mode && strcmp(rail_mode, "legacy") == 0;
+	/* RSX_RAIL_MODE=shell: bez RemoteApp – celá relácia s programom ako počiatočným shellom (experiment). */
+	const BOOL shell_mode = rail_mode && strcmp(rail_mode, "shell") == 0;
 	WLog_INFO(RSX_TAG, "graphics mode: %s", legacy ? "legacy" : "gfx+hidef");
 	freerdp_settings_set_bool(s, FreeRDP_SupportGraphicsPipeline, !legacy);
 	freerdp_settings_set_bool(s, FreeRDP_GfxH264, FALSE);
@@ -983,7 +985,15 @@ RSX_API int32_t RSX_CALL rsx_run(void* h, const rsx_params* p)
 		freerdp_settings_set_bool(s, FreeRDP_ExtSecurity, FALSE);
 	}
 
-	if (p->remote_app && *p->remote_app)
+	if (shell_mode && p->remote_app && *p->remote_app)
+	{
+		const char* exe = getenv("RSX_SHELL_EXE");
+		set_str(s, FreeRDP_AlternateShell, exe && *exe ? exe : p->remote_app);
+		if (p->remote_app_dir && *p->remote_app_dir)
+			set_str(s, FreeRDP_ShellWorkingDirectory, p->remote_app_dir);
+		WLog_INFO(RSX_TAG, "shell mode: %s", exe && *exe ? exe : p->remote_app);
+	}
+	else if (p->remote_app && *p->remote_app)
 	{
 		freerdp_settings_set_bool(s, FreeRDP_RemoteApplicationMode, TRUE);
 		freerdp_settings_set_bool(s, FreeRDP_RemoteAppLanguageBarSupported, TRUE);
