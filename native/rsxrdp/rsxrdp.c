@@ -920,7 +920,14 @@ static void rsx_count_fastpath(const BYTE* b, size_t n)
 			break;
 		const UINT16 size = (UINT16)(b[o] | (b[o + 1] << 8));
 		o += 2;
-		InterlockedIncrement(&rsx_fp_count[h & 0x0F]);
+		const LONG cnt = InterlockedIncrement(&rsx_fp_count[h & 0x0F]);
+		if ((h & 0x0F) == 0 && cnt <= 40 && o <= len)
+		{
+			char hex[200];
+			const size_t avail = len - o;
+			rsx_hex(hex, sizeof(hex), b + o, (size > avail ? avail : size) > 64 ? 64 : (size > avail ? avail : size));
+			WLog_INFO(RSX_TAG, "diag: fastpath orders #%ld hdr 0x%02x size %u: %s", cnt, h, size, hex);
+		}
 		o += size;
 	}
 	const UINT64 now = GetTickCount64();
