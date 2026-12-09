@@ -41,14 +41,14 @@ jobs:
         uses: actions/cache/restore@v5
         with:
           path: .vcpkg-cache
-          key: vcpkg-freerdp-${{ runner.os }}-${{ hashFiles('native/rsxrdp/vcpkg-ref.txt') }}
+          key: vcpkg-freerdp-${{ runner.os }}-${{ hashFiles('native/rsxrdp/vcpkg-ref.txt', 'native/rsxrdp/triplets/*.cmake') }}
           restore-keys: vcpkg-freerdp-${{ runner.os }}-
 
       - name: FreeRDP 3 pre Windows (vcpkg)
         shell: pwsh
         run: |
           New-Item -ItemType Directory -Force .vcpkg-cache | Out-Null
-          & "$env:VCPKG_INSTALLATION_ROOT\vcpkg.exe" install "freerdp[client]:x64-windows" --clean-after-build
+          & "$env:VCPKG_INSTALLATION_ROOT\vcpkg.exe" install "freerdp[client]:x64-windows-rsx" --overlay-triplets=native/rsxrdp/triplets --clean-after-build
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
 
       - name: Uložiť cache vcpkg hneď (aj keď neskorší krok zlyhá)
@@ -56,12 +56,12 @@ jobs:
         uses: actions/cache/save@v5
         with:
           path: .vcpkg-cache
-          key: vcpkg-freerdp-${{ runner.os }}-${{ hashFiles('native/rsxrdp/vcpkg-ref.txt') }}
+          key: vcpkg-freerdp-${{ runner.os }}-${{ hashFiles('native/rsxrdp/vcpkg-ref.txt', 'native/rsxrdp/triplets/*.cmake') }}
 
       - name: Natívna RDP knižnica rsxrdp.dll
         shell: pwsh
         run: |
-          cmake -S native/rsxrdp -B native/build -A x64 "-DCMAKE_TOOLCHAIN_FILE=$env:VCPKG_INSTALLATION_ROOT\scripts\buildsystems\vcpkg.cmake" -DVCPKG_TARGET_TRIPLET=x64-windows
+          cmake -S native/rsxrdp -B native/build -A x64 "-DCMAKE_TOOLCHAIN_FILE=$env:VCPKG_INSTALLATION_ROOT\scripts\buildsystems\vcpkg.cmake" -DVCPKG_TARGET_TRIPLET=x64-windows-rsx "-DVCPKG_OVERLAY_TRIPLETS=$pwd\native\rsxrdp\triplets"
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
           cmake --build native/build --config Release
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
@@ -83,13 +83,13 @@ jobs:
             -p:PublishSingleFile=true -p:IncludeNativeLibrariesForSelfExtract=true -p:EnableCompressionInSingleFile=true -o out/agent
           # Natívne jadro: rsxrdp.dll + FreeRDP/WinPR/OpenSSL/zlib DLL + VC++ runtime (app-local, bez inštalácie redistu)
           Copy-Item native/build/Release/rsxrdp.dll out/portal/
-          Copy-Item "$env:VCPKG_INSTALLATION_ROOT\installed\x64-windows\bin\*.dll" out/portal/
+          Copy-Item "$env:VCPKG_INSTALLATION_ROOT\installed\x64-windows-rsx\bin\*.dll" out/portal/
           # OpenSSL legacy provider (RC4/MD4) – bez neho zlyhá RDS licencovanie a NTLM
-          $legacy = Get-ChildItem "$env:VCPKG_INSTALLATION_ROOT\installed\x64-windows" -Recurse -Filter legacy.dll -ErrorAction SilentlyContinue |
+          $legacy = Get-ChildItem "$env:VCPKG_INSTALLATION_ROOT\installed\x64-windows-rsx" -Recurse -Filter legacy.dll -ErrorAction SilentlyContinue |
             Where-Object { $_.FullName -notmatch '\\debug\\' } | Select-Object -First 1
           if (-not $legacy) {
             Write-Host '--- súbory balíka openssl ---'
-            Get-Content (Get-ChildItem "$env:VCPKG_INSTALLATION_ROOT\installed\vcpkg\info\openssl_*_x64-windows.list").FullName | Select-String -Pattern 'dll|module' | Write-Host
+            Get-Content (Get-ChildItem "$env:VCPKG_INSTALLATION_ROOT\installed\vcpkg\info\openssl_*_x64-windows-rsx.list").FullName | Select-String -Pattern 'dll|module' | Write-Host
             Write-Error 'OpenSSL legacy.dll sa nenašiel'; exit 1
           }
           New-Item -ItemType Directory -Force out/portal/ossl-modules | Out-Null
@@ -99,6 +99,20 @@ jobs:
           $crt = Get-ChildItem "$vs\VC\Redist\MSVC\*\x64\Microsoft.VC14*.CRT" -Directory | Sort-Object FullName | Select-Object -Last 1
           Copy-Item "$($crt.FullName)\*.dll" out/portal/
           Get-ChildItem out/portal/*.dll | Where-Object { $_.Name -notlike 'System.*' -and $_.Name -notlike 'Microsoft.*' } | Format-Table Name, Length
+
+      - name: Kontrola RDP jadra (RC4/MD4 pre RDS licencovanie a NTLM)
+        shell: pwsh
+        run: |
+          $env:PATH = "$pwd\out\portal;$env:PATH"
+          Add-Type -TypeDefinition @'
+          using System; using System.Runtime.InteropServices;
+          public static class RsxCheck {
+            [DllImport("rsxrdp.dll", CallingConvention = CallingConvention.Cdecl)] public static extern IntPtr rsx_version();
+          }
+          '@
+          $v = [System.Runtime.InteropServices.Marshal]::PtrToStringUTF8([RsxCheck]::rsx_version())
+          Write-Host "rsxrdp: $v"
+          if ($v -notmatch 'RC4 OK, MD4 OK') { Write-Error "RDP jadro nemá RC4/MD4: $v"; exit 1 }
 
       - name: Inno Setup 7 (NuGet Tools.InnoSetup)
         shell: pwsh

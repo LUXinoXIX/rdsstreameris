@@ -12,6 +12,8 @@
 #include <winpr/crt.h>
 #include <winpr/synch.h>
 #include <winpr/string.h>
+#include <winpr/crypto.h>
+#include <winpr/ssl.h>
 #include <freerdp/freerdp.h>
 #include <freerdp/client.h>
 #include <freerdp/gdi/gdi.h>
@@ -749,7 +751,30 @@ RSX_API void RSX_CALL rsx_set_clipboard(void* h, const char* utf8)
 		rsx_clip_send_format_list(ctx);
 }
 
+/* Verzia + samotest šifier, ktoré RDS potrebuje (RC4 na licencovanie, MD4 na NTLM). */
+static char rsx_version_buf[160];
+
 RSX_API const char* RSX_CALL rsx_version(void)
 {
-	return "rsxrdp 0.2 / FreeRDP " FREERDP_VERSION_FULL;
+	if (!rsx_version_buf[0])
+	{
+		BOOL rc4 = FALSE, md4 = FALSE;
+		BYTE key[16] = { 0 };
+		winpr_InitializeSSL(WINPR_SSL_INIT_DEFAULT);
+		WINPR_RC4_CTX* r = winpr_RC4_New(key, sizeof(key));
+		if (r)
+		{
+			rc4 = TRUE;
+			winpr_RC4_Free(r);
+		}
+		WINPR_DIGEST_CTX* d = winpr_Digest_New();
+		if (d)
+		{
+			md4 = winpr_Digest_Init(d, WINPR_MD_MD4);
+			winpr_Digest_Free(d);
+		}
+		(void)sprintf_s(rsx_version_buf, sizeof(rsx_version_buf), "rsxrdp 0.3 / FreeRDP %s / RC4 %s, MD4 %s",
+		                FREERDP_VERSION_FULL, rc4 ? "OK" : "CHYBA", md4 ? "OK" : "CHYBA");
+	}
+	return rsx_version_buf;
 }
