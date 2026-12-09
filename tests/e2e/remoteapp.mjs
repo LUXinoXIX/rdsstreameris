@@ -16,6 +16,7 @@ const note = (m) => { const l = `${new Date().toISOString()} ${m}`; console.log(
 
 // Malý JPEG aj do výpisu (base64 medzi značkami) – artefakty nemusia byť dostupné každému, kto výsledok číta.
 async function shot(page, name) {
+  name = (process.env.SHOT_PREFIX ?? '') + name;
   await page.screenshot({ path: path.join(out, `${name}.png`) });
   const jpg = await page.screenshot({ type: 'jpeg', quality: 45, scale: 'css' });
   console.log(`===IMG ${name} ${jpg.toString('base64')} IMG===`);

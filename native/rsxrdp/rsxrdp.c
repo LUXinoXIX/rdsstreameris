@@ -921,7 +921,11 @@ RSX_API int32_t RSX_CALL rsx_run(void* h, const rsx_params* p)
 	freerdp_settings_set_bool(s, FreeRDP_SupportDisplayControl, TRUE);
 	freerdp_settings_set_bool(s, FreeRDP_DynamicResolutionUpdate, TRUE);
 	/* Grafický kanál RDPGFX (bez H.264 – dekódujeme softvérovo: RemoteFX progressive, planar, ClearCodec). */
-	freerdp_settings_set_bool(s, FreeRDP_SupportGraphicsPipeline, TRUE);
+	/* RSX_RAIL_MODE=legacy: starý režim bez RDPGFX/HiDef (na porovnanie a ako záloha). */
+	const char* rail_mode = getenv("RSX_RAIL_MODE");
+	const BOOL legacy = rail_mode && strcmp(rail_mode, "legacy") == 0;
+	WLog_INFO(RSX_TAG, "graphics mode: %s", legacy ? "legacy" : "gfx+hidef");
+	freerdp_settings_set_bool(s, FreeRDP_SupportGraphicsPipeline, !legacy);
 	freerdp_settings_set_bool(s, FreeRDP_GfxH264, FALSE);
 	freerdp_settings_set_bool(s, FreeRDP_GfxAVC444, FALSE);
 	freerdp_settings_set_bool(s, FreeRDP_GfxAVC444v2, FALSE);
@@ -947,7 +951,7 @@ RSX_API int32_t RSX_CALL rsx_run(void* h, const rsx_params* p)
 		freerdp_settings_set_bool(s, FreeRDP_RemoteApplicationMode, TRUE);
 		freerdp_settings_set_bool(s, FreeRDP_RemoteAppLanguageBarSupported, TRUE);
 		/* HiDef RemoteApp (ako mstsc): okná prichádzajú cez RDPGFX a skladáme ich podľa window orders. */
-		freerdp_settings_set_bool(s, FreeRDP_HiDefRemoteApp, TRUE);
+		freerdp_settings_set_bool(s, FreeRDP_HiDefRemoteApp, !legacy);
 		freerdp_settings_set_bool(s, FreeRDP_AllowUnanouncedOrdersFromServer, TRUE);
 		set_str(s, FreeRDP_RemoteApplicationProgram, p->remote_app);
 		set_str(s, FreeRDP_RemoteApplicationName, p->remote_app);

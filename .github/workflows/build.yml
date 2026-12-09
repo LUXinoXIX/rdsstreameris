@@ -238,8 +238,17 @@ jobs:
           }
           Write-Host "Portál beží: $up, proces ukončený: $($portal.HasExited)"
           $env:OUT_DIR = "$env:GITHUB_WORKSPACE\e2e-out"
+          $env:SHOT_PREFIX = 'gfx-'
           node tests/e2e/remoteapp.mjs
           $code = $LASTEXITCODE
+          # porovnanie: starý režim RemoteApp (bez RDPGFX) – portál reštartujeme s RSX_RAIL_MODE=legacy
+          Stop-Process $portal -Force -ErrorAction SilentlyContinue; Start-Sleep 3
+          $env:RSX_RAIL_MODE = 'legacy'
+          $portal = Start-Process -FilePath "$pwd\portal\RsxPortal.exe" -WorkingDirectory "$pwd\portal" -PassThru `
+            -RedirectStandardOutput "$env:RUNNER_TEMP\portal-stdout2.log" -RedirectStandardError "$env:RUNNER_TEMP\portal-stderr2.log"
+          for ($i = 0; $i -lt 40; $i++) { Start-Sleep 2; try { if ((Invoke-WebRequest http://127.0.0.1:5080/login -UseBasicParsing -TimeoutSec 3).StatusCode -eq 200) { break } } catch { } }
+          $env:SHOT_PREFIX = 'legacy-'
+          node tests/e2e/remoteapp.mjs
           Write-Host "Portál po teste ukončený: $($portal.HasExited) (kód $($portal.ExitCode))"
           exit $code
 
