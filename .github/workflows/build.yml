@@ -262,8 +262,12 @@ jobs:
           $env:WLOG_APPENDER = 'FILE'; $env:WLOG_LEVEL = 'DEBUG'
           $env:WLOG_FILTER = 'com.freerdp.core.window:TRACE,com.freerdp.core.orders:TRACE,com.freerdp.channels.rail.client:TRACE'
           $env:WLOG_FILEAPPENDER_OUTPUT_FILE_PATH = "$env:RUNNER_TEMP"; $env:WLOG_FILEAPPENDER_OUTPUT_FILE_NAME = 'ref.log'
+          # wfreerdp v režime RemoteApp vytvára okno so štýlom WS_CHILD – bez rodiča zlyhá (chyba 1406), preto mu dáme rodiča
+          Add-Type -Namespace W -Name U -MemberDefinition '[DllImport("user32.dll")] public static extern IntPtr GetDesktopWindow();'
+          $parent = [W.U]::GetDesktopWindow().ToInt64()
+          Write-Host "Rodičovské okno: $parent"
           $p = Start-Process -FilePath $exe.FullName -PassThru -ArgumentList @('/v:127.0.0.1', "/u:$env:TEST_USER", "/p:$env:TEST_PASS", "/d:$env:COMPUTERNAME",
-            '/cert:ignore', '/app:program:C:\Windows\System32\notepad.exe', '/size:1280x766')
+            '/cert:ignore', '/app:program:C:\Windows\System32\notepad.exe', '/size:1280x766', "/parent-window:$parent")
           Start-Sleep 60
           Write-Host "Klient skončil: $($p.HasExited)"
           if (-not $p.HasExited) { Stop-Process $p -Force }
