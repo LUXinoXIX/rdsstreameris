@@ -96,6 +96,10 @@ public sealed partial class NativeTunnelHandler(TunnelRegistry registry, DataPat
         db.Audit(user.Username, tunnel.ClientIp, "app.connect", app.Name);
         int outstandingSyncs = 0;
         long lastScan = 0;
+        // Diagnostika (len pri premennej RSX_FB_DUMP_DIR): každých 10 s uloží celý framebuffer ako PNG.
+        var fbDumpDir = Environment.GetEnvironmentVariable("RSX_FB_DUMP_DIR");
+        long lastDump = Environment.TickCount64;
+        int dumpNo = 0;
         bool everConnected = false;
         int streamCounter = 10;
         int NextStream() => Interlocked.Increment(ref streamCounter) % 1000 + 10;
@@ -249,6 +253,21 @@ public sealed partial class NativeTunnelHandler(TunnelRegistry registry, DataPat
                     // obraz
                     if (Volatile.Read(ref outstandingSyncs) < MaxOutstandingSyncs)
                     {
+                        if (fbDumpDir != null && Environment.TickCount64 - lastDump >= 10_000)
+                        {
+                            lastDump = Environment.TickCount64;
+                            try
+                            {
+                                var full = session.Capture(new List<DirtyRect> { new(0, 0, 8192, 8192) }, out _, out _);
+                                if (full.Count > 0)
+                                {
+                                    Directory.CreateDirectory(fbDumpDir);
+                                    var (r, d, st) = full[0];
+                                    File.WriteAllBytes(Path.Combine(fbDumpDir, $"fb-{app.Id}-{++dumpNo:D2}.png"), PngEncoder.Encode(d, r.W, r.H, st, alpha: false));
+                                }
+                            }
+                            catch (Exception ex) { log.LogWarning(ex, "FB dump zlyhal"); }
+                        }
                         if (Environment.TickCount64 - lastScan >= ScanIntervalMs)
                         {
                             lastScan = Environment.TickCount64;

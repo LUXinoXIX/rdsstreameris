@@ -230,6 +230,7 @@ jobs:
           npx playwright install chromium 2>&1 | Select-Object -Last 2
           Pop-Location
           $env:RSX_DATA_DIR = $data
+          $env:RSX_FB_DUMP_DIR = "$env:GITHUB_WORKSPACE\e2e-out\fb-gfx"
           $portal = Start-Process -FilePath "$pwd\portal\RsxPortal.exe" -WorkingDirectory "$pwd\portal" -PassThru `
             -RedirectStandardOutput "$env:RUNNER_TEMP\portal-stdout.log" -RedirectStandardError "$env:RUNNER_TEMP\portal-stderr.log"
           $up = $false
@@ -244,7 +245,7 @@ jobs:
           $code = $LASTEXITCODE
           # porovnanie: starý režim RemoteApp (bez RDPGFX) – portál reštartujeme s RSX_RAIL_MODE=legacy
           Stop-Process $portal -Force -ErrorAction SilentlyContinue; Start-Sleep 3
-          $env:RSX_RAIL_MODE = 'legacy'
+          $env:RSX_RAIL_MODE = 'legacy'; $env:RSX_FB_DUMP_DIR = "$env:GITHUB_WORKSPACE\e2e-out\fb-legacy"
           $portal = Start-Process -FilePath "$pwd\portal\RsxPortal.exe" -WorkingDirectory "$pwd\portal" -PassThru `
             -RedirectStandardOutput "$env:RUNNER_TEMP\portal-stdout2.log" -RedirectStandardError "$env:RUNNER_TEMP\portal-stderr2.log"
           for ($i = 0; $i -lt 40; $i++) { Start-Sleep 2; try { if ((Invoke-WebRequest http://127.0.0.1:5080/login -UseBasicParsing -TimeoutSec 3).StatusCode -eq 200) { break } } catch { } }
@@ -254,7 +255,7 @@ jobs:
           Stop-Process $portal -Force -ErrorAction SilentlyContinue; Start-Sleep 3
           $sid = (qwinsta rsxtest 2>$null | Select-String 'rsxtest' | ForEach-Object { ($_.Line.Trim() -split '\s+') | Where-Object { $_ -match '^\d+$' } | Select-Object -First 1 }) | Select-Object -First 1
           if ($sid) { Write-Host "odhlasujem reláciu $sid"; logoff $sid; Start-Sleep 5 }
-          $env:RSX_RAIL_MODE = 'shell'; $env:RSX_SHELL_EXE = 'C:\Windows\System32\notepad.exe'
+          $env:RSX_RAIL_MODE = 'shell'; $env:RSX_SHELL_EXE = 'C:\Windows\System32\notepad.exe'; $env:RSX_FB_DUMP_DIR = "$env:GITHUB_WORKSPACE\e2e-out\fb-shell"
           $portal = Start-Process -FilePath "$pwd\portal\RsxPortal.exe" -WorkingDirectory "$pwd\portal" -PassThru `
             -RedirectStandardOutput "$env:RUNNER_TEMP\portal-stdout3.log" -RedirectStandardError "$env:RUNNER_TEMP\portal-stderr3.log"
           for ($i = 0; $i -lt 40; $i++) { Start-Sleep 2; try { if ((Invoke-WebRequest http://127.0.0.1:5080/login -UseBasicParsing -TimeoutSec 3).StatusCode -eq 200) { break } } catch { } }
@@ -305,6 +306,11 @@ jobs:
           Write-Host '===== freerdp: core.update / orders / fastpath ====='
           Select-String -Path "$env:RUNNER_TEMP\rsxdata\logs\freerdp.log" -Pattern 'core\.update|core\.orders|core\.fastpath|core\.window|capabilities' -ErrorAction SilentlyContinue |
             Select-Object -First 150 | ForEach-Object { $_.Line }
+          Write-Host '===== framebuffer (posledný snímok každého režimu) ====='
+          foreach ($d in 'fb-gfx', 'fb-legacy', 'fb-shell') {
+            $f = Get-ChildItem "e2e-out\$d\*.png" -ErrorAction SilentlyContinue | Sort-Object Name | Select-Object -Last 1
+            if ($f) { Write-Host "===IMG $d-$($f.BaseName) $([Convert]::ToBase64String([IO.File]::ReadAllBytes($f.FullName))) IMG===" }
+          }
           Write-Host '===== LSM ====='
           Get-Content e2e-out\lsm-events.txt -TotalCount 80 -ErrorAction SilentlyContinue
 
