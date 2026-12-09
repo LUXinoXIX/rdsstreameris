@@ -42,6 +42,7 @@
 #include <freerdp/event.h>
 #include <freerdp/version.h>
 #include <freerdp/transport_io.h>
+#include <freerdp/svc.h>
 #include <freerdp/gdi/gfx.h>
 #include <freerdp/client/rdpgfx.h>
 #include <freerdp/codec/color.h>
@@ -950,6 +951,76 @@ static int rsx_read_pdu(rdpTransport* transport, wStream* s)
 	return rc;
 }
 
+/* ---------------- Ďalšie statické kanály RemoteApp (rail_wi, rail_ri) ----------------
+ * mstsc pri RemoteApp otvára okrem „rail“ aj kanály „rail_wi“ a „rail_ri“. Zatiaľ ich len otvoríme
+ * a zaznamenáme, čo na nich server posiela (diagnostika okenných informácií). */
+
+typedef struct
+{
+	CHANNEL_DEF def;
+	CHANNEL_ENTRY_POINTS_FREERDP_EX ep;
+	LPVOID init_handle;
+	DWORD open_handle;
+	volatile LONG received;
+} rsxSpyChannel;
+
+static VOID VCAPITYPE rsx_spy_open_event(LPVOID user, DWORD openHandle, UINT event, LPVOID pData, UINT32 dataLength,
+                                         UINT32 totalLength, UINT32 dataFlags)
+{
+	rsxSpyChannel* ch = (rsxSpyChannel*)user;
+	WINPR_UNUSED(openHandle);
+	if (event != CHANNEL_EVENT_DATA_RECEIVED || !ch)
+		return;
+	const LONG n = InterlockedIncrement(&ch->received);
+	if (n <= 30 || (n % 100) == 0)
+	{
+		char hex[420];
+		rsx_hex(hex, sizeof(hex), (const BYTE*)pData, dataLength > 200 ? 200 : dataLength);
+		WLog_INFO(RSX_TAG, "channel %s data #%ld len %" PRIu32 "/%" PRIu32 " flags 0x%08" PRIx32 ": %s", ch->def.name,
+		          n, dataLength, totalLength, dataFlags, hex);
+	}
+}
+
+static VOID VCAPITYPE rsx_spy_init_event(LPVOID user, LPVOID pInitHandle, UINT event, LPVOID pData, UINT dataLength)
+{
+	rsxSpyChannel* ch = (rsxSpyChannel*)user;
+	WINPR_UNUSED(pData);
+	WINPR_UNUSED(dataLength);
+	if (!ch)
+		return;
+	if (event == CHANNEL_EVENT_CONNECTED)
+	{
+		const UINT rc = ch->ep.pVirtualChannelOpenEx(pInitHandle, &ch->open_handle, ch->def.name, rsx_spy_open_event);
+		WLog_INFO(RSX_TAG, "channel %s open -> %" PRIu32, ch->def.name, rc);
+	}
+}
+
+static BOOL VCAPITYPE rsx_spy_entry(PCHANNEL_ENTRY_POINTS_EX pEntryPoints, PVOID pInitHandle)
+{
+	PCHANNEL_ENTRY_POINTS_FREERDP_EX ep = (PCHANNEL_ENTRY_POINTS_FREERDP_EX)pEntryPoints;
+	rsxSpyChannel* ch = (rsxSpyChannel*)ep->pExtendedData;
+	if (!ch)
+		return FALSE;
+	ch->ep = *ep;
+	ch->init_handle = pInitHandle;
+	const UINT rc = ch->ep.pVirtualChannelInitEx(ch, NULL, pInitHandle, &ch->def, 1, VIRTUAL_CHANNEL_VERSION_WIN2000,
+	                                             rsx_spy_init_event);
+	return rc == CHANNEL_RC_OK;
+}
+
+/* Pozn.: štruktúra kanála žije do konca procesu (malá diagnostická alokácia na spojenie). */
+static void rsx_load_spy_channel(rdpContext* context, const char* name)
+{
+	rsxSpyChannel* ch = (rsxSpyChannel*)calloc(1, sizeof(rsxSpyChannel));
+	if (!ch)
+		return;
+	strncpy_s(ch->def.name, sizeof(ch->def.name), name, _TRUNCATE);
+	ch->def.options = CHANNEL_OPTION_INITIALIZED | CHANNEL_OPTION_ENCRYPT_RDP | CHANNEL_OPTION_COMPRESS_RDP |
+	                  CHANNEL_OPTION_SHOW_PROTOCOL;
+	const int rc = freerdp_channels_client_load_ex(context->channels, context->settings, rsx_spy_entry, ch);
+	WLog_INFO(RSX_TAG, "channel %s load -> %d", name, rc);
+}
+
 /* ---------------- Životný cyklus ---------------- */
 
 static BOOL rsx_pre_connect(freerdp* instance)
@@ -957,6 +1028,15 @@ static BOOL rsx_pre_connect(freerdp* instance)
 	rdpContext* context = instance->context;
 	PubSub_SubscribeChannelConnected(context->pubSub, rsx_on_channel_connected);
 	PubSub_SubscribeChannelDisconnected(context->pubSub, rsx_on_channel_disconnected);
+	if (freerdp_settings_get_bool(context->settings, FreeRDP_RemoteApplicationMode))
+	{
+		const char* spy = getenv("RSX_RAIL_EXTRA_CHANNELS");
+		if (!(spy && strcmp(spy, "0") == 0))
+		{
+			rsx_load_spy_channel(context, "rail_wi");
+			rsx_load_spy_channel(context, "rail_ri");
+		}
+	}
 	return TRUE;
 }
 
