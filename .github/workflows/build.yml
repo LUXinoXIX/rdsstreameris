@@ -284,7 +284,7 @@ jobs:
           $rdpTcp = 'HKLM:\SYSTEM\CurrentControlSet\Control\Terminal Server\WinStations\RDP-Tcp'
           Set-ItemProperty $rdpTcp -Name UserAuthentication -Value 0 -Type DWord
           $ossl = 'C:\Program Files\Git\usr\bin\openssl.exe'
-          & $ossl req -x509 -newkey rsa:2048 -nodes -keyout "$env:RUNNER_TEMP\mk.pem" -out "$env:RUNNER_TEMP\mc.pem" -subj '/CN=mitm' -days 1 2>&1 | Out-Null
+          & $ossl req -x509 -newkey rsa:2048 -nodes -keyout "$env:RUNNER_TEMP\mk.pem" -out "$env:RUNNER_TEMP\mc.pem" -subj '/CN=127.0.0.1' -days 1 -addext 'extendedKeyUsage=serverAuth' -addext 'keyUsage=digitalSignature,keyEncipherment' -addext 'subjectAltName=IP:127.0.0.1' 2>&1 | Out-Null
           $mitm = Start-Process python -ArgumentList @("tests\tools\rdp_mitm.py", '3390', '127.0.0.1', '3389', "$env:RUNNER_TEMP\mc.pem", "$env:RUNNER_TEMP\mk.pem", '75') -PassThru `
             -RedirectStandardOutput "$env:RUNNER_TEMP\mitm.log" -RedirectStandardError "$env:RUNNER_TEMP\mitm-err.log"
           Start-Sleep 2
@@ -364,7 +364,7 @@ jobs:
           Write-Host '===== MITM (mstsc -> server) ====='
           Get-Content "$env:RUNNER_TEMP\mitm.log", "$env:RUNNER_TEMP\mitm-err.log" -ErrorAction SilentlyContinue | Select-Object -First 120
           Write-Host '===== náš klient: confirm active ====='
-          Select-String -Path "$env:RUNNER_TEMP\rsxdata\logs\freerdp.log" -Pattern 'confirm active caps hex|demand active|confirm active:' -ErrorAction SilentlyContinue | Select-Object -First 8 | ForEach-Object { $_.Line }
+          Select-String -Path "$env:RUNNER_TEMP\rsxdata\logs\freerdp.log" -Pattern 'confirm active caps hex|demand active|confirm active:' -ErrorAction SilentlyContinue | Select-Object -First 20 | ForEach-Object { $_.Line }
 
       - name: Zozbierať logy
         if: always()

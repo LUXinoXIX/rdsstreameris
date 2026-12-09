@@ -831,7 +831,13 @@ static void rsx_inspect_caps(rsxContext* ctx, BYTE* b, size_t n, BOOL outgoing)
 	{
 		char full[4200];
 		rsx_hex(full, sizeof(full), c - 4, (size_t)(end - (c - 4)) > 2000 ? 2000 : (size_t)(end - (c - 4)));
-		WLog_INFO(RSX_TAG, "confirm active caps hex: %s", full);
+		const size_t total = strlen(full);
+		for (size_t off = 0; off < total; off += 300)
+		{
+			char part[301];
+			strncpy_s(part, sizeof(part), full + off, 300);
+			WLog_INFO(RSX_TAG, "confirm active caps hex [%03" PRIuz "]: %s", off / 2, part);
+		}
 	}
 	while (c + 4 <= end)
 	{
