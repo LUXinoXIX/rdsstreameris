@@ -6,6 +6,8 @@
  */
 #include "rsxrdp.h"
 
+#define RSX_TAG "com.rsx.rdp"
+
 #include <string.h>
 #include <stdlib.h>
 
@@ -15,6 +17,8 @@
 #include <winpr/crypto.h>
 #include <winpr/ssl.h>
 #include <freerdp/freerdp.h>
+#include <freerdp/log.h>
+#include <inttypes.h>
 #include <freerdp/client.h>
 #include <freerdp/gdi/gdi.h>
 #include <freerdp/gdi/gfx.h>
@@ -181,19 +185,21 @@ static BOOL rsx_pointer_set_position(rdpContext* context, UINT32 x, UINT32 y)
 
 static UINT rsx_rail_server_handshake(RailClientContext* rail, const RAIL_HANDSHAKE_ORDER* h)
 {
-	WINPR_UNUSED(h);
+	WLog_INFO(RSX_TAG, "RAIL handshake (build %" PRIu32 ") - starting RemoteApp", h->buildNumber);
 	return client_rail_server_start_cmd(rail);
 }
 
 static UINT rsx_rail_server_handshake_ex(RailClientContext* rail, const RAIL_HANDSHAKE_EX_ORDER* h)
 {
-	WINPR_UNUSED(h);
+	WLog_INFO(RSX_TAG, "RAIL handshake ex (build %" PRIu32 ", flags 0x%08" PRIx32 ") - starting RemoteApp", h->buildNumber,
+	          h->railHandshakeFlags);
 	return client_rail_server_start_cmd(rail);
 }
 
 static UINT rsx_rail_exec_result(RailClientContext* rail, const RAIL_EXEC_RESULT_ORDER* r)
 {
 	rsxContext* ctx = (rsxContext*)rail->custom;
+	WLog_INFO(RSX_TAG, "RAIL exec result: %" PRIu16 " (raw 0x%08" PRIx32 ")", r->execResult, r->rawResult);
 	if (r->execResult != RAIL_EXEC_S_OK)
 	{
 		if (ctx->cb.on_state)
@@ -319,6 +325,7 @@ static UINT rsx_clip_server_data_request(CliprdrClientContext* c, const CLIPRDR_
 static void rsx_on_channel_connected(void* context, const ChannelConnectedEventArgs* e)
 {
 	rsxContext* ctx = (rsxContext*)context;
+	WLog_INFO(RSX_TAG, "channel connected: %s", e->name);
 	if (strcmp(e->name, RAIL_SVC_CHANNEL_NAME) == 0)
 	{
 		RailClientContext* rail = (RailClientContext*)e->pInterface;
@@ -558,6 +565,8 @@ RSX_API int32_t RSX_CALL rsx_run(void* h, const rsx_params* p)
 	{
 		freerdp_settings_set_bool(s, FreeRDP_RemoteApplicationMode, TRUE);
 		freerdp_settings_set_bool(s, FreeRDP_RemoteAppLanguageBarSupported, TRUE);
+		/* HiDef RemoteApp vyžaduje grafický kanál RDPGFX, ktorý nepoužívame – inak server spojenie po prihlásení zavrie. */
+		freerdp_settings_set_bool(s, FreeRDP_HiDefRemoteApp, FALSE);
 		set_str(s, FreeRDP_RemoteApplicationProgram, p->remote_app);
 		set_str(s, FreeRDP_RemoteApplicationName, p->remote_app);
 		if (p->remote_app_args && *p->remote_app_args)
@@ -570,7 +579,8 @@ RSX_API int32_t RSX_CALL rsx_run(void* h, const rsx_params* p)
 	{
 		const char* params[] = { "drive", p->drive_name ? p->drive_name : "Transfer", p->drive_path };
 		freerdp_settings_set_bool(s, FreeRDP_DeviceRedirection, TRUE);
-		freerdp_settings_set_bool(s, FreeRDP_RedirectDrives, TRUE);
+		/* RedirectDrives NEzapíname: FreeRDP by pridal aj „*“ = všetky disky servera (C:, D:, ...). */
+		freerdp_settings_set_bool(s, FreeRDP_RedirectDrives, FALSE);
 		freerdp_client_add_device_channel(s, 3, params);
 	}
 
