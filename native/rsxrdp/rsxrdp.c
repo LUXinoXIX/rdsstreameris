@@ -276,9 +276,26 @@ static BOOL rsx_pointer_set_position(rdpContext* context, UINT32 x, UINT32 y)
 
 /* ---------------- RemoteApp (RAIL) ---------------- */
 
+/* MS-RDPERP 1.3.2.1: klient MUSÍ odpovedať vlastným Handshake PDU. Bez neho server síce aplikáciu spustí,
+ * ale neposiela okenné informácie (Window orders) – žiadne zoznamy okien, minimalizácia ani dialógy. */
+static UINT rsx_rail_send_client_handshake(RailClientContext* rail)
+{
+	rsxContext* ctx = (rsxContext*)rail->custom;
+	RAIL_HANDSHAKE_ORDER hs = { 0 };
+	hs.buildNumber = freerdp_settings_get_uint32(ctx->common.context.settings, FreeRDP_ClientBuild);
+	if (hs.buildNumber == 0)
+		hs.buildNumber = 0x00001DB0;
+	const UINT rc = rail->ClientHandshake ? rail->ClientHandshake(rail, &hs) : ERROR_INTERNAL_ERROR;
+	WLog_INFO(RSX_TAG, "RAIL client handshake (build %" PRIu32 ") -> 0x%08" PRIx32, hs.buildNumber, rc);
+	return rc;
+}
+
 static UINT rsx_rail_server_handshake(RailClientContext* rail, const RAIL_HANDSHAKE_ORDER* h)
 {
 	WLog_INFO(RSX_TAG, "RAIL handshake (build %" PRIu32 ") - starting RemoteApp", h->buildNumber);
+	const UINT rc = rsx_rail_send_client_handshake(rail);
+	if (rc != CHANNEL_RC_OK)
+		return rc;
 	return client_rail_server_start_cmd(rail);
 }
 
@@ -286,6 +303,9 @@ static UINT rsx_rail_server_handshake_ex(RailClientContext* rail, const RAIL_HAN
 {
 	WLog_INFO(RSX_TAG, "RAIL handshake ex (build %" PRIu32 ", flags 0x%08" PRIx32 ") - starting RemoteApp", h->buildNumber,
 	          h->railHandshakeFlags);
+	const UINT rc = rsx_rail_send_client_handshake(rail);
+	if (rc != CHANNEL_RC_OK)
+		return rc;
 	return client_rail_server_start_cmd(rail);
 }
 
