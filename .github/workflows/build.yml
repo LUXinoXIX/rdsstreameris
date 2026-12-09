@@ -114,6 +114,12 @@ jobs:
           Write-Host "rsxrdp: $v"
           if ($v -notmatch 'RC4 OK, MD4 OK') { Write-Error "RDP jadro nemá RC4/MD4: $v"; exit 1 }
 
+      - uses: actions/upload-artifact@v7
+        with:
+          name: portal-build
+          path: out/portal
+          retention-days: 3
+
       - name: Inno Setup 7 (NuGet Tools.InnoSetup)
         shell: pwsh
         run: |
@@ -147,3 +153,100 @@ jobs:
           $notes = "Automatický build z vetvy $env:GITHUB_REF_NAME (commit $env:GITHUB_SHA). Testovacia verzia – návod v docs/INSTALACIA.md."
           gh release create $tag (Get-ChildItem out\installers\*.exe).FullName --repo $env:GITHUB_REPOSITORY --target $env:GITHUB_SHA `
             --title "RSX Portál $env:VERSION (test)" --notes $notes --prerelease
+
+  e2e-remoteapp:
+    name: Test RemoteApp v prehliadači (Windows runner)
+    needs: build
+    runs-on: windows-latest
+    timeout-minutes: 25
+    steps:
+      - uses: actions/checkout@v7
+
+      - uses: actions/setup-node@v7
+        with:
+          node-version: 22
+
+      - uses: actions/download-artifact@v7
+        with:
+          name: portal-build
+          path: portal
+
+      - name: Zapnúť RDP a RemoteApp, vytvoriť testovací účet
+        shell: pwsh
+        run: |
+          $pw = 'Rx!' + [guid]::NewGuid().ToString('N').Substring(0, 20)
+          Write-Host "::add-mask::$pw"
+          "TEST_USER=rsxtest" | Out-File -Append $env:GITHUB_ENV -Encoding utf8
+          "TEST_PASS=$pw" | Out-File -Append $env:GITHUB_ENV -Encoding utf8
+          $sec = ConvertTo-SecureString $pw -AsPlainText -Force
+          New-LocalUser -Name rsxtest -Password $sec -PasswordNeverExpires -AccountNeverExpires | Out-Null
+          Add-LocalGroupMember -Group Administrators -Member rsxtest
+          Add-LocalGroupMember -Group 'Remote Desktop Users' -Member rsxtest
+          $ts = 'HKLM:\System\CurrentControlSet\Control\Terminal Server'
+          Set-ItemProperty $ts -Name fDenyTSConnections -Value 0
+          Set-ItemProperty $ts -Name fSingleSessionPerUser -Value 0
+          $pol = 'HKLM:\SOFTWARE\Policies\Microsoft\Windows NT\Terminal Services'
+          New-Item $pol -Force | Out-Null
+          Set-ItemProperty $pol -Name fAllowUnlistedRemotePrograms -Value 1 -Type DWord
+          Set-ItemProperty $pol -Name fDisableCdm -Value 0 -Type DWord
+          $allow = 'HKLM:\SOFTWARE\Microsoft\Windows NT\CurrentVersion\Terminal Server\TSAppAllowList'
+          New-Item $allow -Force | Out-Null
+          Set-ItemProperty $allow -Name fDisabledAllowList -Value 1 -Type DWord
+          Set-Service TermService -StartupType Manual
+          Restart-Service TermService -Force
+          Start-Sleep 5
+          Get-Service TermService | Format-Table Name, Status
+          Get-CimInstance Win32_OperatingSystem | Format-List Caption, Version
+          Test-NetConnection 127.0.0.1 -Port 3389 | Format-List TcpTestSucceeded
+
+      - name: Spustiť portál
+        shell: pwsh
+        run: |
+          $data = "$env:RUNNER_TEMP\rsxdata"
+          New-Item -ItemType Directory -Force $data | Out-Null
+          $cfg = @{
+            Urls = 'http://127.0.0.1:5080'
+            Portal = @{
+              AuthProvider = 'Demo'
+              AdminGroups = @('RSX-Admins')
+              RdpLogLevel = 'DEBUG'
+              DemoUsers = @(@{ Username = $env:TEST_USER; Password = $env:TEST_PASS; Groups = @('RSX-Admins') })
+              InitialSystem = @{ RdpHost = '127.0.0.1'; RdpDomain = $env:COMPUTERNAME }
+            }
+          }
+          $cfg | ConvertTo-Json -Depth 6 | Out-File "$data\config.json" -Encoding utf8
+          $env:RSX_DATA_DIR = $data
+          Start-Process -FilePath "$pwd\portal\RsxPortal.exe" -WorkingDirectory "$pwd\portal" -RedirectStandardOutput "$env:RUNNER_TEMP\portal-stdout.log" -RedirectStandardError "$env:RUNNER_TEMP\portal-stderr.log"
+          for ($i = 0; $i -lt 30; $i++) {
+            try { if ((Invoke-WebRequest http://127.0.0.1:5080/login -UseBasicParsing -TimeoutSec 3).StatusCode -eq 200) { Write-Host 'Portál beží'; exit 0 } } catch { }
+            Start-Sleep 2
+          }
+          Get-Content "$env:RUNNER_TEMP\portal-stdout.log", "$env:RUNNER_TEMP\portal-stderr.log" -ErrorAction SilentlyContinue
+          Write-Error 'Portál nenaštartoval'; exit 1
+
+      - name: Test v prehliadači (Playwright)
+        working-directory: tests/e2e
+        shell: pwsh
+        run: |
+          npm install --no-audit --no-fund
+          npx playwright install chromium
+          $env:OUT_DIR = "$env:GITHUB_WORKSPACE\e2e-out"
+          node remoteapp.mjs
+
+      - name: Zozbierať logy
+        if: always()
+        shell: pwsh
+        run: |
+          New-Item -ItemType Directory -Force e2e-out | Out-Null
+          Copy-Item "$env:RUNNER_TEMP\rsxdata\logs\*" e2e-out\ -ErrorAction SilentlyContinue
+          Copy-Item "$env:RUNNER_TEMP\portal-*.log" e2e-out\ -ErrorAction SilentlyContinue
+          Get-WinEvent -LogName 'Microsoft-Windows-TerminalServices-LocalSessionManager/Operational' -MaxEvents 40 -ErrorAction SilentlyContinue |
+            Format-List TimeCreated, Id, Message | Out-File e2e-out\lsm-events.txt
+          qwinsta | Out-File e2e-out\qwinsta.txt
+
+      - uses: actions/upload-artifact@v7
+        if: always()
+        with:
+          name: e2e-remoteapp
+          path: e2e-out
+          retention-days: 7
