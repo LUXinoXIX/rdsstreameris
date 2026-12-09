@@ -1,4 +1,4 @@
-﻿# Odinštalovanie RSX Portálu. Nikdy neodinštaluje .NET ani WSL a nemení cudzie položky TSAppAllowList.
+﻿# Odinštalovanie RSX Portálu. Nikdy neodinštaluje .NET a nemení cudzie položky TSAppAllowList.
 param([switch] $KeepData)
 . (Join-Path $PSScriptRoot 'common.ps1')
 $ErrorActionPreference = 'Continue'
@@ -8,16 +8,6 @@ if (Get-Service RsxPortal -ErrorAction SilentlyContinue) {
     Stop-Service RsxPortal -Force -ErrorAction SilentlyContinue
     & sc.exe delete RsxPortal | Out-Null
     Write-Log 'Služba RsxPortal odstránená'
-}
-
-if (Get-ScheduledTask -TaskName 'RSX guacd' -ErrorAction SilentlyContinue) {
-    Stop-ScheduledTask -TaskName 'RSX guacd' -ErrorAction SilentlyContinue
-    Unregister-ScheduledTask -TaskName 'RSX guacd' -Confirm:$false
-    Write-Log 'Plánovaná úloha RSX guacd odstránená'
-}
-& wsl.exe --terminate RsxGuacd 2>&1 | Out-Null
-if (-not $KeepData) {
-    & wsl.exe --unregister RsxGuacd 2>&1 | Out-Null
 }
 
 Get-NetFirewallRule -Group 'RSX Portal' -ErrorAction SilentlyContinue | Remove-NetFirewallRule

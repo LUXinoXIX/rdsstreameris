@@ -17,8 +17,9 @@ Pred inštaláciou berte na vedomie:
 
 Komponenty tretích strán
 ------------------------
-- Apache Guacamole server (guacd) 1.6.0 – Apache License 2.0, https://guacamole.apache.org/
-  Dodaný ako Linux distribúcia (Alpine) pre WSL2, zostavená z oficiálneho obrazu guacamole/guacd.
+- FreeRDP 3 – Apache License 2.0, https://www.freerdp.com/ (natívne RDP jadro)
+- OpenSSL 3 – Apache License 2.0; zlib – zlib License; cJSON – MIT License
+- Microsoft Visual C++ Runtime – súčasť balíka podľa licencie Microsoft Visual Studio
 - guacamole-common-js – Apache License 2.0
 - .NET 10 runtime (súčasť balíka, self-contained) – MIT License
 - React – MIT License; qrcode – MIT License

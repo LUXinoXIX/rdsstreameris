@@ -11,29 +11,12 @@ permissions:
   contents: write
 
 env:
-  GUACD_IMAGE: guacamole/guacd:1.6.0
   INNO_VERSION: 7.1.0
+  VCPKG_BINARY_SOURCES: clear;files,${{ github.workspace }}/.vcpkg-cache,readwrite
 
 jobs:
-  guacd-rootfs:
-    name: Linux distribúcia s guacd pre WSL2
-    runs-on: ubuntu-latest
-    steps:
-      - name: Export obrazu guacd do rootfs
-        run: |
-          docker pull "$GUACD_IMAGE"
-          cid=$(docker create "$GUACD_IMAGE")
-          docker export "$cid" | gzip -9 > guacd-rootfs.tar.gz
-          ls -lh guacd-rootfs.tar.gz
-      - uses: actions/upload-artifact@v7
-        with:
-          name: guacd-rootfs
-          path: guacd-rootfs.tar.gz
-          retention-days: 5
-
   build:
     name: Build, testy a inštalátory
-    needs: guacd-rootfs
     runs-on: windows-latest
     steps:
       - uses: actions/checkout@v7
@@ -53,6 +36,36 @@ jobs:
           "VERSION=$v" | Out-File -Append $env:GITHUB_ENV -Encoding utf8
           Write-Host "Verzia $v"
 
+      - name: Cache vcpkg (FreeRDP, OpenSSL, zlib)
+        id: vcpkgcache
+        uses: actions/cache/restore@v5
+        with:
+          path: .vcpkg-cache
+          key: vcpkg-freerdp-${{ runner.os }}-${{ hashFiles('native/rsxrdp/vcpkg-ref.txt') }}
+          restore-keys: vcpkg-freerdp-${{ runner.os }}-
+
+      - name: FreeRDP 3 pre Windows (vcpkg)
+        shell: pwsh
+        run: |
+          New-Item -ItemType Directory -Force .vcpkg-cache | Out-Null
+          & "$env:VCPKG_INSTALLATION_ROOT\vcpkg.exe" install "freerdp[client]:x64-windows" --clean-after-build
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+
+      - name: Uložiť cache vcpkg hneď (aj keď neskorší krok zlyhá)
+        if: steps.vcpkgcache.outputs.cache-hit != 'true'
+        uses: actions/cache/save@v5
+        with:
+          path: .vcpkg-cache
+          key: vcpkg-freerdp-${{ runner.os }}-${{ hashFiles('native/rsxrdp/vcpkg-ref.txt') }}
+
+      - name: Natívna RDP knižnica rsxrdp.dll
+        shell: pwsh
+        run: |
+          cmake -S native/rsxrdp -B native/build -A x64 "-DCMAKE_TOOLCHAIN_FILE=$env:VCPKG_INSTALLATION_ROOT\scripts\buildsystems\vcpkg.cmake" -DVCPKG_TARGET_TRIPLET=x64-windows
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          cmake --build native/build --config Release
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+
       - name: Frontend (React + Vite)
         working-directory: web
         run: |
@@ -68,11 +81,13 @@ jobs:
           dotnet publish src/Rsx.Portal/Rsx.Portal.csproj -c Release -r win-x64 --self-contained -p:Version=$env:VERSION -o out/portal
           dotnet publish src/Rsx.PrintAgent/Rsx.PrintAgent.csproj -c Release -r win-x64 --self-contained -p:Version=$env:VERSION `
             -p:PublishSingleFile=true -p:IncludeNativeLibrariesForSelfExtract=true -p:EnableCompressionInSingleFile=true -o out/agent
-
-      - uses: actions/download-artifact@v8
-        with:
-          name: guacd-rootfs
-          path: installer/build
+          # Natívne jadro: rsxrdp.dll + FreeRDP/WinPR/OpenSSL/zlib DLL + VC++ runtime (app-local, bez inštalácie redistu)
+          Copy-Item native/build/Release/rsxrdp.dll out/portal/
+          Copy-Item "$env:VCPKG_INSTALLATION_ROOT\installed\x64-windows\bin\*.dll" out/portal/
+          $vs = & "${env:ProgramFiles(x86)}\Microsoft Visual Studio\Installer\vswhere.exe" -latest -property installationPath
+          $crt = Get-ChildItem "$vs\VC\Redist\MSVC\*\x64\Microsoft.VC14*.CRT" -Directory | Sort-Object FullName | Select-Object -Last 1
+          Copy-Item "$($crt.FullName)\*.dll" out/portal/
+          Get-ChildItem out/portal/*.dll | Where-Object { $_.Name -notlike 'System.*' -and $_.Name -notlike 'Microsoft.*' } | Format-Table Name, Length
 
       - name: Inno Setup 7 (NuGet Tools.InnoSetup)
         shell: pwsh
@@ -85,7 +100,7 @@ jobs:
       - name: Inštalátory
         shell: pwsh
         run: |
-          & $env:ISCC /Qp "/DAppVersion=$env:VERSION" "/DPortalDir=$pwd\out\portal" "/DRootfs=$pwd\installer\build\guacd-rootfs.tar.gz" installer\server\RsxServer.iss
+          & $env:ISCC /Qp "/DAppVersion=$env:VERSION" "/DPortalDir=$pwd\out\portal" installer\server\RsxServer.iss
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
           & $env:ISCC /Qp "/DAppVersion=$env:VERSION" "/DAgentDir=$pwd\out\agent" installer\client\RsxPrintAgent.iss
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }

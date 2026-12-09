@@ -44,18 +44,39 @@ public class GuacProtocolTests
     }
 
     [Fact]
-    public void Builds_rdp_parameters_for_remoteapp()
+    public void Builds_native_rdp_options_for_remoteapp()
     {
-        var app = new AppDefinition { Id = "word", Name = "Word", Alias = "RSX_Word", ExePath = "c:\\w.exe", ClipboardCopy = false, Printing = PrintMode.Disabled };
+        var app = new AppDefinition { Id = "word", Name = "Word", Alias = "RSX_Word", ExePath = "c:\\w.exe", Drive = true };
         var sys = new SystemSettings { RdpHost = "srv01.example.local", RdpDomain = "EXAMPLE" };
         var user = new UserIdentity("EXAMPLE\\jan.novak", "Ján Novák", "jan.novak", "EXAMPLE", new[] { "APP-Word" });
-        var p = GuacTunnelHandler.BuildRdpParameters(app, sys, user, "heslo", new ConnectionRequest(800, 600, 96, Array.Empty<string>(), new[] { "image/png" }, null));
-        Assert.Equal("||RSX_Word", p["remote-app"]);
-        Assert.Equal("srv01.example.local", p["hostname"]);
-        Assert.Equal("true", p["disable-copy"]);
-        Assert.Equal("false", p["enable-printing"]);
-        Assert.Equal("/home/guacd/drives/jan.novak", p["drive-path"]);
-        Assert.Equal("RSX-Portal", p["client-name"]);
+        var o = Rsx.Portal.Rdp.NativeTunnelHandler.BuildOptions(app, sys, user, "heslo", new ConnectionRequest(801, 600, 96, Array.Empty<string>(), new[] { "image/png" }, null), "C:\\data\\drives\\jan.novak");
+        Assert.Equal("||RSX_Word", o.RemoteApp);
+        Assert.Equal("srv01.example.local", o.Host);
+        Assert.Equal(800, o.Width); // RDP vyžaduje párnu šírku
+        Assert.Equal("RSX-Portal", o.ClientName);
+        Assert.Equal("Môj počítač – prenos", o.DriveName);
+    }
+
+    [Fact]
+    public void Key_mapper_uses_unicode_for_text_and_scancodes_for_shortcuts()
+    {
+        var k = new Rsx.Portal.Rdp.KeyMapper();
+        Assert.Equal(new Rsx.Portal.Rdp.KeyMapper.KeyAction(true, 'š', false), k.Map(0x01000161, true)); // š
+        Assert.Equal(new Rsx.Portal.Rdp.KeyMapper.KeyAction(true, 0x20AC, false), k.Map(0x010020AC, true)); // €
+        Assert.Equal(new Rsx.Portal.Rdp.KeyMapper.KeyAction(false, 0x1C, false), k.Map(0xff0d, true));    // Enter
+        k.Map(0xffe3, true); // Ctrl dole
+        Assert.Equal(new Rsx.Portal.Rdp.KeyMapper.KeyAction(false, 0x2E, false), k.Map('c', true));       // Ctrl+C
+        k.Map(0xffe9, true); // + Alt = AltGr
+        Assert.Equal(new Rsx.Portal.Rdp.KeyMapper.KeyAction(true, '@', false), k.Map('@', true));
+    }
+
+    [Fact]
+    public void Png_encoder_produces_valid_signature_and_size()
+    {
+        var bgra = new byte[4 * 3 * 2];
+        var png = Rsx.Portal.Rdp.PngEncoder.Encode(bgra, 3, 2, 12, alpha: false);
+        Assert.Equal(new byte[] { 0x89, 0x50, 0x4E, 0x47 }, png[..4]);
+        Assert.Equal(3, System.Buffers.Binary.BinaryPrimitives.ReadInt32BigEndian(png.AsSpan(16)));
     }
 }
 

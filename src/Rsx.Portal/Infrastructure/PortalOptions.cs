@@ -29,9 +29,6 @@ public sealed class PortalOptions
     public string? CertificatePfx { get; set; }
     public string? CertificatePfxPassword { get; set; }
 
-    /// <summary>Názov plánovanej úlohy, ktorá spúšťa guacd vo WSL2 (watchdog ju vie naštartovať).</summary>
-    public string? GuacdWatchdogTask { get; set; } = "RSX guacd";
-
     /// <summary>Povoliť zápis RemoteApp do TSAppAllowList (len Windows).</summary>
     public bool PublishRemoteApps { get; set; } = true;
 

@@ -1,0 +1,755 @@
+/*
+ * rsxrdp – tenká C vrstva nad FreeRDP 3 pre RSX Portál.
+ * Pripojí sa na RD Session Host (aj RemoteApp), vykresľuje do framebufferu (GDI) a cez callbacky
+ * oznamuje zmeny, kurzor a schránku. Riadiaca .NET vrstva z framebufferu robí obraz pre prehliadač.
+ * Licencia FreeRDP: Apache 2.0.
+ */
+#include "rsxrdp.h"
+
+#include <string.h>
+#include <stdlib.h>
+
+#include <winpr/crt.h>
+#include <winpr/synch.h>
+#include <winpr/string.h>
+#include <freerdp/freerdp.h>
+#include <freerdp/client.h>
+#include <freerdp/gdi/gdi.h>
+#include <freerdp/gdi/gfx.h>
+#include <freerdp/graphics.h>
+#include <freerdp/codec/color.h>
+#include <freerdp/channels/channels.h>
+#include <freerdp/client/channels.h>
+#include <freerdp/client/cmdline.h>
+#include <freerdp/client/rail.h>
+#include <freerdp/client/cliprdr.h>
+#include <freerdp/client/disp.h>
+#include <freerdp/client/rdpgfx.h>
+#include <freerdp/channels/rail.h>
+#include <freerdp/channels/cliprdr.h>
+#include <freerdp/channels/disp.h>
+#include <freerdp/scancode.h>
+#include <freerdp/input.h>
+#include <freerdp/error.h>
+#include <freerdp/event.h>
+#include <freerdp/version.h>
+
+#define CF_UNICODETEXT_ID 13
+
+typedef struct
+{
+	rdpPointer pointer;
+	BYTE* bgra;
+} rsxPointer;
+
+typedef struct
+{
+	rdpClientContext common;
+	rsx_callbacks cb;
+	void* user;
+	CRITICAL_SECTION fb_lock;
+	CRITICAL_SECTION input_lock;
+	HANDLE stop_event;
+	RailClientContext* rail;
+	CliprdrClientContext* cliprdr;
+	DispClientContext* disp;
+	int32_t last_buttons;
+	char* local_clip; /* UTF-8 text, ktorý ponúkame serveru */
+	CRITICAL_SECTION clip_lock;
+	BOOL connected;
+} rsxContext;
+
+static rsxContext* ctx_of(rdpContext* c)
+{
+	return (rsxContext*)c;
+}
+
+/* ---------------- Grafika ---------------- */
+
+static BOOL rsx_begin_paint(rdpContext* context)
+{
+	rsxContext* ctx = ctx_of(context);
+	rdpGdi* gdi = context->gdi;
+	EnterCriticalSection(&ctx->fb_lock);
+	gdi->primary->hdc->hwnd->invalid->null = TRUE;
+	gdi->primary->hdc->hwnd->ninvalid = 0;
+	return TRUE;
+}
+
+static BOOL rsx_end_paint(rdpContext* context)
+{
+	rsxContext* ctx = ctx_of(context);
+	rdpGdi* gdi = context->gdi;
+	HGDI_RGN inv = gdi->primary->hdc->hwnd->invalid;
+	int32_t x = 0, y = 0, w = 0, h = 0;
+	BOOL dirty = !inv->null;
+	if (dirty)
+	{
+		x = inv->x;
+		y = inv->y;
+		w = inv->w;
+		h = inv->h;
+	}
+	LeaveCriticalSection(&ctx->fb_lock);
+	if (dirty && w > 0 && h > 0 && ctx->cb.on_paint)
+		ctx->cb.on_paint(ctx->user, x, y, w, h);
+	return TRUE;
+}
+
+static BOOL rsx_desktop_resize(rdpContext* context)
+{
+	rsxContext* ctx = ctx_of(context);
+	rdpSettings* s = context->settings;
+	UINT32 w = freerdp_settings_get_uint32(s, FreeRDP_DesktopWidth);
+	UINT32 h = freerdp_settings_get_uint32(s, FreeRDP_DesktopHeight);
+	EnterCriticalSection(&ctx->fb_lock);
+	BOOL ok = gdi_resize(context->gdi, w, h);
+	LeaveCriticalSection(&ctx->fb_lock);
+	if (ok && ctx->cb.on_resize)
+		ctx->cb.on_resize(ctx->user, (int32_t)w, (int32_t)h);
+	return ok;
+}
+
+/* ---------------- Kurzor ---------------- */
+
+static BOOL rsx_pointer_new(rdpContext* context, rdpPointer* pointer)
+{
+	rsxPointer* p = (rsxPointer*)pointer;
+	size_t size = (size_t)pointer->width * pointer->height * 4;
+	if (size == 0)
+		return TRUE;
+	p->bgra = (BYTE*)winpr_aligned_malloc(size, 16);
+	if (!p->bgra)
+		return FALSE;
+	if (!freerdp_image_copy_from_pointer_data(p->bgra, PIXEL_FORMAT_BGRA32, 0, 0, 0, pointer->width, pointer->height,
+	                                          pointer->xorMaskData, pointer->lengthXorMask, pointer->andMaskData,
+	                                          pointer->lengthAndMask, pointer->xorBpp, &context->gdi->palette))
+	{
+		winpr_aligned_free(p->bgra);
+		p->bgra = NULL;
+		return FALSE;
+	}
+	return TRUE;
+}
+
+static void rsx_pointer_free(rdpContext* context, rdpPointer* pointer)
+{
+	rsxPointer* p = (rsxPointer*)pointer;
+	WINPR_UNUSED(context);
+	if (p->bgra)
+		winpr_aligned_free(p->bgra);
+	p->bgra = NULL;
+}
+
+static BOOL rsx_pointer_set(rdpContext* context, rdpPointer* pointer)
+{
+	rsxContext* ctx = ctx_of(context);
+	rsxPointer* p = (rsxPointer*)pointer;
+	if (ctx->cb.on_pointer && p->bgra)
+		ctx->cb.on_pointer(ctx->user, (int32_t)pointer->xPos, (int32_t)pointer->yPos, (int32_t)pointer->width,
+		                   (int32_t)pointer->height, p->bgra);
+	return TRUE;
+}
+
+static BOOL rsx_pointer_set_null(rdpContext* context)
+{
+	rsxContext* ctx = ctx_of(context);
+	if (ctx->cb.on_pointer)
+		ctx->cb.on_pointer(ctx->user, 0, 0, 0, 0, NULL);
+	return TRUE;
+}
+
+static BOOL rsx_pointer_set_default(rdpContext* context)
+{
+	rsxContext* ctx = ctx_of(context);
+	if (ctx->cb.on_pointer)
+		ctx->cb.on_pointer(ctx->user, -1, -1, 0, 0, NULL);
+	return TRUE;
+}
+
+static BOOL rsx_pointer_set_position(rdpContext* context, UINT32 x, UINT32 y)
+{
+	WINPR_UNUSED(context);
+	WINPR_UNUSED(x);
+	WINPR_UNUSED(y);
+	return TRUE;
+}
+
+/* ---------------- RemoteApp (RAIL) ---------------- */
+
+static UINT rsx_rail_server_handshake(RailClientContext* rail, const RAIL_HANDSHAKE_ORDER* h)
+{
+	WINPR_UNUSED(h);
+	return client_rail_server_start_cmd(rail);
+}
+
+static UINT rsx_rail_server_handshake_ex(RailClientContext* rail, const RAIL_HANDSHAKE_EX_ORDER* h)
+{
+	WINPR_UNUSED(h);
+	return client_rail_server_start_cmd(rail);
+}
+
+static UINT rsx_rail_exec_result(RailClientContext* rail, const RAIL_EXEC_RESULT_ORDER* r)
+{
+	rsxContext* ctx = (rsxContext*)rail->custom;
+	if (r->execResult != RAIL_EXEC_S_OK)
+	{
+		if (ctx->cb.on_state)
+			ctx->cb.on_state(ctx->user, 3, r->execResult, "RemoteApp sa nepodarilo spustiť");
+		freerdp_abort_connect_context(&ctx->common.context);
+	}
+	return CHANNEL_RC_OK;
+}
+
+/* ---------------- Schránka (text) ---------------- */
+
+static UINT rsx_clip_send_format_list(rsxContext* ctx)
+{
+	CliprdrClientContext* c = ctx->cliprdr;
+	CLIPRDR_FORMAT fmt = { 0 };
+	CLIPRDR_FORMAT_LIST list = { 0 };
+	if (!c)
+		return CHANNEL_RC_OK;
+	fmt.formatId = CF_UNICODETEXT_ID;
+	fmt.formatName = NULL;
+	list.common.msgType = CB_FORMAT_LIST;
+	EnterCriticalSection(&ctx->clip_lock);
+	list.numFormats = ctx->local_clip ? 1 : 0;
+	LeaveCriticalSection(&ctx->clip_lock);
+	list.formats = &fmt;
+	return c->ClientFormatList(c, &list);
+}
+
+static UINT rsx_clip_monitor_ready(CliprdrClientContext* c, const CLIPRDR_MONITOR_READY* m)
+{
+	rsxContext* ctx = (rsxContext*)c->custom;
+	CLIPRDR_CAPABILITIES caps = { 0 };
+	CLIPRDR_GENERAL_CAPABILITY_SET general = { 0 };
+	WINPR_UNUSED(m);
+	general.capabilitySetType = CB_CAPSTYPE_GENERAL;
+	general.capabilitySetLength = 12;
+	general.version = CB_CAPS_VERSION_2;
+	general.generalFlags = CB_USE_LONG_FORMAT_NAMES;
+	caps.cCapabilitiesSets = 1;
+	caps.capabilitySets = (CLIPRDR_CAPABILITY_SET*)&general;
+	UINT rc = c->ClientCapabilities(c, &caps);
+	if (rc != CHANNEL_RC_OK)
+		return rc;
+	return rsx_clip_send_format_list(ctx);
+}
+
+static UINT rsx_clip_server_caps(CliprdrClientContext* c, const CLIPRDR_CAPABILITIES* caps)
+{
+	WINPR_UNUSED(c);
+	WINPR_UNUSED(caps);
+	return CHANNEL_RC_OK;
+}
+
+static UINT rsx_clip_server_format_list(CliprdrClientContext* c, const CLIPRDR_FORMAT_LIST* list)
+{
+	CLIPRDR_FORMAT_LIST_RESPONSE resp = { 0 };
+	BOOL hasText = FALSE;
+	resp.common.msgType = CB_FORMAT_LIST_RESPONSE;
+	resp.common.msgFlags = CB_RESPONSE_OK;
+	UINT rc = c->ClientFormatListResponse(c, &resp);
+	for (UINT32 i = 0; i < list->numFormats; i++)
+		if (list->formats[i].formatId == CF_UNICODETEXT_ID)
+			hasText = TRUE;
+	if (rc == CHANNEL_RC_OK && hasText)
+	{
+		CLIPRDR_FORMAT_DATA_REQUEST req = { 0 };
+		req.common.msgType = CB_FORMAT_DATA_REQUEST;
+		req.requestedFormatId = CF_UNICODETEXT_ID;
+		rc = c->ClientFormatDataRequest(c, &req);
+	}
+	return rc;
+}
+
+static UINT rsx_clip_server_format_list_response(CliprdrClientContext* c, const CLIPRDR_FORMAT_LIST_RESPONSE* r)
+{
+	WINPR_UNUSED(c);
+	WINPR_UNUSED(r);
+	return CHANNEL_RC_OK;
+}
+
+static UINT rsx_clip_server_data_response(CliprdrClientContext* c, const CLIPRDR_FORMAT_DATA_RESPONSE* r)
+{
+	rsxContext* ctx = (rsxContext*)c->custom;
+	if ((r->common.msgFlags & CB_RESPONSE_OK) && r->requestedFormatData && r->common.dataLen >= 2 && ctx->cb.on_clipboard)
+	{
+		size_t len = 0;
+		char* utf8 = ConvertWCharNToUtf8Alloc((const WCHAR*)r->requestedFormatData, r->common.dataLen / 2, &len);
+		if (utf8)
+		{
+			ctx->cb.on_clipboard(ctx->user, utf8);
+			free(utf8);
+		}
+	}
+	return CHANNEL_RC_OK;
+}
+
+static UINT rsx_clip_server_data_request(CliprdrClientContext* c, const CLIPRDR_FORMAT_DATA_REQUEST* req)
+{
+	rsxContext* ctx = (rsxContext*)c->custom;
+	CLIPRDR_FORMAT_DATA_RESPONSE resp = { 0 };
+	WCHAR* wide = NULL;
+	size_t wlen = 0;
+	resp.common.msgType = CB_FORMAT_DATA_RESPONSE;
+	EnterCriticalSection(&ctx->clip_lock);
+	if (req->requestedFormatId == CF_UNICODETEXT_ID && ctx->local_clip)
+		wide = ConvertUtf8ToWCharAlloc(ctx->local_clip, &wlen);
+	LeaveCriticalSection(&ctx->clip_lock);
+	if (wide)
+	{
+		resp.common.msgFlags = CB_RESPONSE_OK;
+		resp.common.dataLen = (UINT32)((wlen + 1) * sizeof(WCHAR));
+		resp.requestedFormatData = (const BYTE*)wide;
+	}
+	else
+		resp.common.msgFlags = CB_RESPONSE_FAIL;
+	UINT rc = c->ClientFormatDataResponse(c, &resp);
+	free(wide);
+	return rc;
+}
+
+/* ---------------- Kanály ---------------- */
+
+static void rsx_on_channel_connected(void* context, const ChannelConnectedEventArgs* e)
+{
+	rsxContext* ctx = (rsxContext*)context;
+	if (strcmp(e->name, RAIL_SVC_CHANNEL_NAME) == 0)
+	{
+		RailClientContext* rail = (RailClientContext*)e->pInterface;
+		ctx->rail = rail;
+		rail->custom = ctx;
+		rail->ServerHandshake = rsx_rail_server_handshake;
+		rail->ServerHandshakeEx = rsx_rail_server_handshake_ex;
+		rail->ServerExecuteResult = rsx_rail_exec_result;
+	}
+	else if (strcmp(e->name, CLIPRDR_SVC_CHANNEL_NAME) == 0)
+	{
+		CliprdrClientContext* c = (CliprdrClientContext*)e->pInterface;
+		ctx->cliprdr = c;
+		c->custom = ctx;
+		c->MonitorReady = rsx_clip_monitor_ready;
+		c->ServerCapabilities = rsx_clip_server_caps;
+		c->ServerFormatList = rsx_clip_server_format_list;
+		c->ServerFormatListResponse = rsx_clip_server_format_list_response;
+		c->ServerFormatDataResponse = rsx_clip_server_data_response;
+		c->ServerFormatDataRequest = rsx_clip_server_data_request;
+	}
+	else if (strcmp(e->name, DISP_DVC_CHANNEL_NAME) == 0)
+	{
+		ctx->disp = (DispClientContext*)e->pInterface;
+	}
+	else
+	{
+		freerdp_client_OnChannelConnectedEventHandler(context, e);
+	}
+}
+
+static void rsx_on_channel_disconnected(void* context, const ChannelDisconnectedEventArgs* e)
+{
+	rsxContext* ctx = (rsxContext*)context;
+	if (strcmp(e->name, RAIL_SVC_CHANNEL_NAME) == 0)
+		ctx->rail = NULL;
+	else if (strcmp(e->name, CLIPRDR_SVC_CHANNEL_NAME) == 0)
+		ctx->cliprdr = NULL;
+	else if (strcmp(e->name, DISP_DVC_CHANNEL_NAME) == 0)
+		ctx->disp = NULL;
+	else
+		freerdp_client_OnChannelDisconnectedEventHandler(context, e);
+}
+
+/* ---------------- Životný cyklus ---------------- */
+
+static BOOL rsx_pre_connect(freerdp* instance)
+{
+	rdpContext* context = instance->context;
+	PubSub_SubscribeChannelConnected(context->pubSub, rsx_on_channel_connected);
+	PubSub_SubscribeChannelDisconnected(context->pubSub, rsx_on_channel_disconnected);
+	return TRUE;
+}
+
+static BOOL rsx_post_connect(freerdp* instance)
+{
+	rdpContext* context = instance->context;
+	rsxContext* ctx = ctx_of(context);
+	rdpPointer pointer = { 0 };
+
+	if (!gdi_init(instance, PIXEL_FORMAT_BGRX32))
+		return FALSE;
+
+	pointer.size = sizeof(rsxPointer);
+	pointer.New = rsx_pointer_new;
+	pointer.Free = rsx_pointer_free;
+	pointer.Set = rsx_pointer_set;
+	pointer.SetNull = rsx_pointer_set_null;
+	pointer.SetDefault = rsx_pointer_set_default;
+	pointer.SetPosition = rsx_pointer_set_position;
+	graphics_register_pointer(context->graphics, &pointer);
+
+	context->update->BeginPaint = rsx_begin_paint;
+	context->update->EndPaint = rsx_end_paint;
+	context->update->DesktopResize = rsx_desktop_resize;
+
+	ctx->connected = TRUE;
+	if (ctx->cb.on_resize)
+		ctx->cb.on_resize(ctx->user, (int32_t)context->gdi->width, (int32_t)context->gdi->height);
+	if (ctx->cb.on_state)
+		ctx->cb.on_state(ctx->user, 1, 0, "connected");
+	return TRUE;
+}
+
+static void rsx_post_disconnect(freerdp* instance)
+{
+	if (instance && instance->context)
+	{
+		rsxContext* ctx = ctx_of(instance->context);
+		EnterCriticalSection(&ctx->fb_lock);
+		gdi_free(instance);
+		LeaveCriticalSection(&ctx->fb_lock);
+	}
+}
+
+static DWORD rsx_verify_certificate(freerdp* instance, const char* host, UINT16 port, const char* common_name,
+                                    const char* subject, const char* issuer, const char* fingerprint, DWORD flags)
+{
+	WINPR_UNUSED(instance);
+	WINPR_UNUSED(host);
+	WINPR_UNUSED(port);
+	WINPR_UNUSED(common_name);
+	WINPR_UNUSED(subject);
+	WINPR_UNUSED(issuer);
+	WINPR_UNUSED(fingerprint);
+	WINPR_UNUSED(flags);
+	/* Overenie certifikátu riadi nastavenie IgnoreCertificate; sem sa dostaneme len pri ignore_cert = 0. */
+	return 0;
+}
+
+static DWORD rsx_verify_changed_certificate(freerdp* instance, const char* host, UINT16 port, const char* common_name,
+                                            const char* subject, const char* issuer, const char* new_fingerprint,
+                                            const char* old_subject, const char* old_issuer,
+                                            const char* old_fingerprint, DWORD flags)
+{
+	WINPR_UNUSED(instance);
+	WINPR_UNUSED(host);
+	WINPR_UNUSED(port);
+	WINPR_UNUSED(common_name);
+	WINPR_UNUSED(subject);
+	WINPR_UNUSED(issuer);
+	WINPR_UNUSED(new_fingerprint);
+	WINPR_UNUSED(old_subject);
+	WINPR_UNUSED(old_issuer);
+	WINPR_UNUSED(old_fingerprint);
+	WINPR_UNUSED(flags);
+	return 0;
+}
+
+static BOOL rsx_authenticate(freerdp* instance, char** username, char** password, char** domain, rdp_auth_reason reason)
+{
+	WINPR_UNUSED(instance);
+	WINPR_UNUSED(reason);
+	/* Údaje sú už v nastaveniach – nič sa nepýtame. */
+	return (*username && *password);
+}
+
+static int rsx_logon_error_info(freerdp* instance, UINT32 data, UINT32 type)
+{
+	WINPR_UNUSED(instance);
+	WINPR_UNUSED(data);
+	WINPR_UNUSED(type);
+	return 1;
+}
+
+static BOOL rsx_client_new(freerdp* instance, rdpContext* context)
+{
+	rsxContext* ctx = ctx_of(context);
+	instance->PreConnect = rsx_pre_connect;
+	instance->PostConnect = rsx_post_connect;
+	instance->PostDisconnect = rsx_post_disconnect;
+	instance->VerifyCertificateEx = rsx_verify_certificate;
+	instance->VerifyChangedCertificateEx = rsx_verify_changed_certificate;
+	instance->AuthenticateEx = rsx_authenticate;
+	instance->LogonErrorInfo = rsx_logon_error_info;
+	InitializeCriticalSection(&ctx->fb_lock);
+	InitializeCriticalSection(&ctx->input_lock);
+	InitializeCriticalSection(&ctx->clip_lock);
+	ctx->stop_event = CreateEvent(NULL, TRUE, FALSE, NULL);
+	return ctx->stop_event != NULL;
+}
+
+static void rsx_client_free(freerdp* instance, rdpContext* context)
+{
+	rsxContext* ctx = ctx_of(context);
+	WINPR_UNUSED(instance);
+	if (ctx->stop_event)
+		CloseHandle(ctx->stop_event);
+	DeleteCriticalSection(&ctx->fb_lock);
+	DeleteCriticalSection(&ctx->input_lock);
+	DeleteCriticalSection(&ctx->clip_lock);
+	free(ctx->local_clip);
+}
+
+RSX_API void* RSX_CALL rsx_create(const rsx_callbacks* cb, void* user)
+{
+	RDP_CLIENT_ENTRY_POINTS ep = { 0 };
+	ep.Size = sizeof(ep);
+	ep.Version = RDP_CLIENT_INTERFACE_VERSION;
+	ep.ContextSize = sizeof(rsxContext);
+	ep.ClientNew = rsx_client_new;
+	ep.ClientFree = rsx_client_free;
+	rdpContext* context = freerdp_client_context_new(&ep);
+	if (!context)
+		return NULL;
+	rsxContext* ctx = ctx_of(context);
+	ctx->cb = *cb;
+	ctx->user = user;
+	return ctx;
+}
+
+static BOOL set_str(rdpSettings* s, FreeRDP_Settings_Keys_String k, const char* v)
+{
+	return freerdp_settings_set_string(s, k, v ? v : "");
+}
+
+RSX_API int32_t RSX_CALL rsx_run(void* h, const rsx_params* p)
+{
+	rsxContext* ctx = (rsxContext*)h;
+	rdpContext* context = &ctx->common.context;
+	freerdp* instance = context->instance;
+	rdpSettings* s = context->settings;
+	int32_t result = 0;
+
+	set_str(s, FreeRDP_ServerHostname, p->host);
+	freerdp_settings_set_uint32(s, FreeRDP_ServerPort, (UINT32)(p->port > 0 ? p->port : 3389));
+	set_str(s, FreeRDP_Username, p->username);
+	if (p->domain && *p->domain)
+		set_str(s, FreeRDP_Domain, p->domain);
+	set_str(s, FreeRDP_Password, p->password);
+	freerdp_settings_set_uint32(s, FreeRDP_DesktopWidth, (UINT32)(p->width & ~1));
+	freerdp_settings_set_uint32(s, FreeRDP_DesktopHeight, (UINT32)p->height);
+	freerdp_settings_set_uint32(s, FreeRDP_ColorDepth, 32);
+	set_str(s, FreeRDP_ClientHostname, p->client_name ? p->client_name : "RSX-Portal");
+	freerdp_settings_set_bool(s, FreeRDP_IgnoreCertificate, p->ignore_cert ? TRUE : FALSE);
+	freerdp_settings_set_bool(s, FreeRDP_AutoAcceptCertificate, p->ignore_cert ? TRUE : FALSE);
+	freerdp_settings_set_bool(s, FreeRDP_SoftwareGdi, TRUE);
+	freerdp_settings_set_bool(s, FreeRDP_SupportDisplayControl, TRUE);
+	freerdp_settings_set_bool(s, FreeRDP_DynamicResolutionUpdate, TRUE);
+	freerdp_settings_set_bool(s, FreeRDP_SupportGraphicsPipeline, FALSE);
+	freerdp_settings_set_bool(s, FreeRDP_RedirectClipboard, TRUE);
+	freerdp_settings_set_bool(s, FreeRDP_AllowFontSmoothing, TRUE);
+	freerdp_settings_set_bool(s, FreeRDP_DisableWallpaper, TRUE);
+	freerdp_settings_set_bool(s, FreeRDP_AutoReconnectionEnabled, FALSE);
+	freerdp_settings_set_bool(s, FreeRDP_AudioPlayback, FALSE);
+
+	const char* sec = p->security ? p->security : "nla";
+	if (strcmp(sec, "any") != 0)
+	{
+		freerdp_settings_set_bool(s, FreeRDP_NlaSecurity, strcmp(sec, "nla") == 0);
+		freerdp_settings_set_bool(s, FreeRDP_TlsSecurity, strcmp(sec, "tls") == 0);
+		freerdp_settings_set_bool(s, FreeRDP_RdpSecurity, strcmp(sec, "rdp") == 0);
+		freerdp_settings_set_bool(s, FreeRDP_ExtSecurity, FALSE);
+	}
+
+	if (p->remote_app && *p->remote_app)
+	{
+		freerdp_settings_set_bool(s, FreeRDP_RemoteApplicationMode, TRUE);
+		freerdp_settings_set_bool(s, FreeRDP_RemoteAppLanguageBarSupported, TRUE);
+		set_str(s, FreeRDP_RemoteApplicationProgram, p->remote_app);
+		set_str(s, FreeRDP_RemoteApplicationName, p->remote_app);
+		if (p->remote_app_args && *p->remote_app_args)
+			set_str(s, FreeRDP_RemoteApplicationCmdLine, p->remote_app_args);
+		if (p->remote_app_dir && *p->remote_app_dir)
+			set_str(s, FreeRDP_RemoteApplicationWorkingDir, p->remote_app_dir);
+	}
+
+	if (p->drive_path && *p->drive_path)
+	{
+		const char* params[] = { "drive", p->drive_name ? p->drive_name : "Transfer", p->drive_path };
+		freerdp_settings_set_bool(s, FreeRDP_DeviceRedirection, TRUE);
+		freerdp_settings_set_bool(s, FreeRDP_RedirectDrives, TRUE);
+		freerdp_client_add_device_channel(s, 3, params);
+	}
+
+	if (!freerdp_connect(instance))
+	{
+		UINT32 err = freerdp_get_last_error(context);
+		if (ctx->cb.on_state)
+			ctx->cb.on_state(ctx->user, 2, err, freerdp_get_last_error_string(err));
+		return -1;
+	}
+
+	while (!freerdp_shall_disconnect_context(context))
+	{
+		HANDLE handles[MAXIMUM_WAIT_OBJECTS] = { 0 };
+		DWORD n = freerdp_get_event_handles(context, handles, ARRAYSIZE(handles) - 1);
+		if (n == 0)
+		{
+			result = -2;
+			break;
+		}
+		handles[n++] = ctx->stop_event;
+		DWORD st = WaitForMultipleObjects(n, handles, FALSE, 250);
+		if (st == WAIT_FAILED)
+		{
+			result = -3;
+			break;
+		}
+		if (WaitForSingleObject(ctx->stop_event, 0) == WAIT_OBJECT_0)
+			break;
+		if (!freerdp_check_event_handles(context))
+		{
+			if (freerdp_get_last_error(context) == FREERDP_ERROR_SUCCESS)
+				result = -4;
+			break;
+		}
+	}
+
+	UINT32 err = freerdp_get_last_error(context);
+	UINT32 info = freerdp_error_info(instance);
+	freerdp_disconnect(instance);
+	ctx->connected = FALSE;
+	if (ctx->cb.on_state)
+		ctx->cb.on_state(ctx->user, 2, info ? info : err,
+		                 info ? freerdp_get_error_info_string(info) : freerdp_get_last_error_string(err));
+	return result;
+}
+
+RSX_API void RSX_CALL rsx_stop(void* h)
+{
+	rsxContext* ctx = (rsxContext*)h;
+	if (!ctx)
+		return;
+	SetEvent(ctx->stop_event);
+	freerdp_abort_connect_context(&ctx->common.context);
+}
+
+RSX_API void RSX_CALL rsx_free(void* h)
+{
+	rsxContext* ctx = (rsxContext*)h;
+	if (ctx)
+		freerdp_client_context_free(&ctx->common.context);
+}
+
+RSX_API const uint8_t* RSX_CALL rsx_fb_lock(void* h, int32_t* width, int32_t* height, int32_t* stride)
+{
+	rsxContext* ctx = (rsxContext*)h;
+	rdpGdi* gdi;
+	EnterCriticalSection(&ctx->fb_lock);
+	gdi = ctx->common.context.gdi;
+	if (!ctx->connected || !gdi || !gdi->primary_buffer)
+	{
+		*width = *height = *stride = 0;
+		return NULL;
+	}
+	*width = (int32_t)gdi->width;
+	*height = (int32_t)gdi->height;
+	*stride = (int32_t)gdi->stride;
+	return gdi->primary_buffer;
+}
+
+RSX_API void RSX_CALL rsx_fb_unlock(void* h)
+{
+	rsxContext* ctx = (rsxContext*)h;
+	LeaveCriticalSection(&ctx->fb_lock);
+}
+
+RSX_API void RSX_CALL rsx_mouse(void* h, int32_t x, int32_t y, int32_t buttons)
+{
+	rsxContext* ctx = (rsxContext*)h;
+	rdpInput* input;
+	if (!ctx->connected)
+		return;
+	input = ctx->common.context.input;
+	if (x < 0) x = 0;
+	if (y < 0) y = 0;
+	EnterCriticalSection(&ctx->input_lock);
+	int32_t prev = ctx->last_buttons;
+	freerdp_input_send_mouse_event(input, PTR_FLAGS_MOVE, (UINT16)x, (UINT16)y);
+	struct { int32_t mask; UINT16 flag; } map[] = { { 1, PTR_FLAGS_BUTTON1 }, { 2, PTR_FLAGS_BUTTON3 }, { 4, PTR_FLAGS_BUTTON2 } };
+	for (size_t i = 0; i < 3; i++)
+	{
+		BOOL was = (prev & map[i].mask) != 0, is = (buttons & map[i].mask) != 0;
+		if (was != is)
+			freerdp_input_send_mouse_event(input, (UINT16)(map[i].flag | (is ? PTR_FLAGS_DOWN : 0)), (UINT16)x, (UINT16)y);
+	}
+	/* koliesko: Guacamole posiela tlačidlá 8 (hore) a 16 (dole) ako stlačenie */
+	if ((buttons & 8) && !(prev & 8))
+		freerdp_input_send_mouse_event(input, PTR_FLAGS_WHEEL | 0x0078, (UINT16)x, (UINT16)y);
+	if ((buttons & 16) && !(prev & 16))
+		freerdp_input_send_mouse_event(input, PTR_FLAGS_WHEEL | PTR_FLAGS_WHEEL_NEGATIVE | 0x0088, (UINT16)x, (UINT16)y);
+	ctx->last_buttons = buttons;
+	LeaveCriticalSection(&ctx->input_lock);
+}
+
+RSX_API void RSX_CALL rsx_key_scancode(void* h, uint32_t scancode, int32_t extended, int32_t down)
+{
+	rsxContext* ctx = (rsxContext*)h;
+	if (!ctx->connected)
+		return;
+	EnterCriticalSection(&ctx->input_lock);
+	freerdp_input_send_keyboard_event_ex(ctx->common.context.input, down ? TRUE : FALSE, FALSE,
+	                                     MAKE_RDP_SCANCODE(scancode, extended ? TRUE : FALSE));
+	LeaveCriticalSection(&ctx->input_lock);
+}
+
+RSX_API void RSX_CALL rsx_key_unicode(void* h, uint32_t cp, int32_t down)
+{
+	rsxContext* ctx = (rsxContext*)h;
+	rdpInput* input;
+	UINT16 flags = down ? 0 : KBD_FLAGS_RELEASE;
+	if (!ctx->connected)
+		return;
+	input = ctx->common.context.input;
+	EnterCriticalSection(&ctx->input_lock);
+	if (cp > 0xFFFF)
+	{
+		cp -= 0x10000;
+		freerdp_input_send_unicode_keyboard_event(input, flags, (UINT16)(0xD800 + (cp >> 10)));
+		freerdp_input_send_unicode_keyboard_event(input, flags, (UINT16)(0xDC00 + (cp & 0x3FF)));
+	}
+	else
+		freerdp_input_send_unicode_keyboard_event(input, flags, (UINT16)cp);
+	LeaveCriticalSection(&ctx->input_lock);
+}
+
+RSX_API void RSX_CALL rsx_resize(void* h, int32_t width, int32_t height)
+{
+	rsxContext* ctx = (rsxContext*)h;
+	DISPLAY_CONTROL_MONITOR_LAYOUT layout = { 0 };
+	if (!ctx->connected || !ctx->disp)
+		return;
+	width &= ~1;
+	if (width < 200) width = 200;
+	if (height < 200) height = 200;
+	if (width > 8192) width = 8192;
+	if (height > 8192) height = 8192;
+	layout.Flags = DISPLAY_CONTROL_MONITOR_PRIMARY;
+	layout.Width = (UINT32)width;
+	layout.Height = (UINT32)height;
+	layout.Orientation = ORIENTATION_LANDSCAPE;
+	layout.DesktopScaleFactor = 100;
+	layout.DeviceScaleFactor = 100;
+	layout.PhysicalWidth = (UINT32)width * 254 / 960;
+	layout.PhysicalHeight = (UINT32)height * 254 / 960;
+	EnterCriticalSection(&ctx->input_lock);
+	ctx->disp->SendMonitorLayout(ctx->disp, 1, &layout);
+	LeaveCriticalSection(&ctx->input_lock);
+}
+
+RSX_API void RSX_CALL rsx_set_clipboard(void* h, const char* utf8)
+{
+	rsxContext* ctx = (rsxContext*)h;
+	EnterCriticalSection(&ctx->clip_lock);
+	free(ctx->local_clip);
+	ctx->local_clip = utf8 ? _strdup(utf8) : NULL;
+	LeaveCriticalSection(&ctx->clip_lock);
+	if (ctx->connected && ctx->cliprdr)
+		rsx_clip_send_format_list(ctx);
+}
+
+RSX_API const char* RSX_CALL rsx_version(void)
+{
+	return "rsxrdp 0.2 / FreeRDP " FREERDP_VERSION_FULL;
+}

@@ -15,8 +15,8 @@ export interface PortalSettings {
     radius: { server: string; port: number; backupServer?: string; timeoutSeconds: number; pushMode: boolean; nasIdentifier: string };
   };
   system: {
-    guacdHost: string; guacdPort: number; rdpHost: string; rdpPort: number; rdpSecurity: string; rdpIgnoreCertificate: boolean;
-    rdpDomain?: string; gatewayHost?: string; nativeRdpHost?: string; keyboardLayout?: string; drivePathRoot: string; driveName: string;
+    rdpHost: string; rdpPort: number; rdpSecurity: string; rdpIgnoreCertificate: boolean;
+    rdpDomain?: string; gatewayHost?: string; nativeRdpHost?: string; keyboardLayout?: string; driveName: string;
     printAgentPort: number; timezone?: string;
   };
 }
@@ -188,7 +188,7 @@ export function SystemAdmin() {
         <table className="table kv">
           <tbody>
             <tr><td>Verzia portálu</td><td>{status.version}</td></tr>
-            <tr><td>Streamovacie jadro (guacd)</td><td>{status.guacdEndpoint} <Ok v={status.guacd} /></td></tr>
+            <tr><td>Streamovacie jadro (RDP knižnica)</td><td>{status.rdpLibrary ?? <span className="bad">nenačítaná</span>}</td></tr>
             <tr><td>RDP server</td><td>{status.rdpEndpoint} <Ok v={status.rdp} /></td></tr>
             <tr><td>Overovanie</td><td>{status.authProvider}, admin skupiny: {status.adminGroups.join(', ')}</td></tr>
             <tr><td>Publikovanie RemoteApp</td><td>{status.remoteAppPublishing ? `zapnuté (${status.publishedAliases.join(', ') || 'žiadne'})` : 'vypnuté (nie je Windows)'}</td></tr>
@@ -200,9 +200,7 @@ export function SystemAdmin() {
       <div className="row"><button onClick={loadStatus}>Obnoviť stav</button><button onClick={async () => { const r = await api.post<{ file: string }>('/api/admin/backup'); alert('Záloha: ' + r.file); }}>Zálohovať databázu</button></div>
       {msg && <div className={'notice ' + msg.kind}>{msg.text}</div>}
       <div className="form-grid">
-        <label>guacd host<input value={s.guacdHost} onChange={(e) => set({ guacdHost: e.target.value })} /></label>
-        <label>guacd port<input type="number" value={s.guacdPort} onChange={(e) => set({ guacdPort: Number(e.target.value) })} /></label>
-        <label>RDP server (ako ho vidí guacd)<input value={s.rdpHost} onChange={(e) => set({ rdpHost: e.target.value })} /></label>
+        <label>RDP server (zvyčajne tento server)<input value={s.rdpHost} onChange={(e) => set({ rdpHost: e.target.value })} /></label>
         <label>RDP port<input type="number" value={s.rdpPort} onChange={(e) => set({ rdpPort: Number(e.target.value) })} /></label>
         <label>Zabezpečenie RDP
           <select value={s.rdpSecurity} onChange={(e) => set({ rdpSecurity: e.target.value })}>

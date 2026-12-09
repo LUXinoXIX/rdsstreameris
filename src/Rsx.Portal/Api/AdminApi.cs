@@ -146,9 +146,8 @@ public static partial class AdminApi
             return Results.Ok(new
             {
                 version = typeof(AdminApi).Assembly.GetName().Version?.ToString(3),
-                guacd = await GuacdWatchdog.ProbeAsync(sys.GuacdHost, sys.GuacdPort, ct),
-                guacdEndpoint = $"{sys.GuacdHost}:{sys.GuacdPort}",
-                rdp = await GuacdWatchdog.ProbeAsync(sys.RdpHost, sys.RdpPort, ct),
+                rdpLibrary = Rsx.Portal.Rdp.RsxRdpNative.TryVersion(),
+                rdp = await MaintenanceService.ProbeAsync(sys.RdpHost, sys.RdpPort, ct),
                 rdpEndpoint = $"{sys.RdpHost}:{sys.RdpPort}",
                 loggedInUsers = vault.Count,
                 activeConnections = reg.List().Count,

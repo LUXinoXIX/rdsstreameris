@@ -144,8 +144,8 @@ public static class PortalApi
             return Results.Ok(new { hasSession = sessions.Count > 0, activeElsewhere = other != null, clientName = other?.ClientName });
         });
 
-        // WebSocket tunel do guacd.
-        app.Map("/api/tunnel", async (HttpContext http, PortalDb db, CredentialVault vault, GuacTunnelHandler handler) =>
+        // WebSocket tunel – natívna RDP brána (FreeRDP) v procese portálu.
+        app.Map("/api/tunnel", async (HttpContext http, PortalDb db, CredentialVault vault, Rsx.Portal.Rdp.NativeTunnelHandler handler) =>
         {
             if (!http.WebSockets.IsWebSocketRequest) { http.Response.StatusCode = 400; return; }
             if (http.User.Identity?.IsAuthenticated != true) { http.Response.StatusCode = 401; return; }

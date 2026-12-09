@@ -7,7 +7,7 @@ namespace Rsx.Portal.Data;
 
 /// <summary>
 /// Malá SQLite databáza portálu (aplikácie, nastavenia, branding, MFA, obľúbené, audit).
-/// Guacamole web ani PostgreSQL v MVP nepoužívame – portál hovorí priamo s guacd.
+/// Guacamole web ani PostgreSQL nepoužívame – RDP rieši natívna brána (FreeRDP) priamo v portáli.
 /// </summary>
 public sealed class PortalDb
 {

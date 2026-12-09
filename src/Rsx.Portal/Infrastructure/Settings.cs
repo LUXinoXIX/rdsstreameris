@@ -62,9 +62,7 @@ public enum PrintMode { Agent, Pdf, Disabled }
 
 public sealed class SystemSettings
 {
-    public string GuacdHost { get; set; } = "127.0.0.1";
-    public int GuacdPort { get; set; } = 4822;
-    /// <summary>RDP hostiteľ tak, ako ho vidí guacd (z WSL2 to nie je localhost, ale meno/IP servera).</summary>
+    /// <summary>RDP hostiteľ (RD Session Host). Portál beží priamo na ňom, preto predvolene localhost/FQDN.</summary>
     public string RdpHost { get; set; } = "";
     public int RdpPort { get; set; } = 3389;
     /// <summary>nla, tls, rdp alebo any.</summary>
@@ -77,7 +75,6 @@ public sealed class SystemSettings
     /// <summary>Verejné meno RDP servera pre natívny klient (ak sa líši od RdpHost).</summary>
     public string? NativeRdpHost { get; set; }
     public string? KeyboardLayout { get; set; }
-    public string DrivePathRoot { get; set; } = "/home/guacd/drives";
     public string DriveName { get; set; } = "Môj počítač – prenos";
     public int PrintAgentPort { get; set; } = 47631;
     public string? Timezone { get; set; } = "Europe/Bratislava";

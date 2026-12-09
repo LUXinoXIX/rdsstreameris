@@ -1,0 +1,244 @@
+using System.Runtime.CompilerServices;
+using System.Runtime.InteropServices;
+using System.Text;
+using System.Threading.Channels;
+
+namespace Rsx.Portal.Rdp;
+
+public sealed record RdpConnectOptions(
+    string Host, int Port, string Username, string? Domain, string Password, int Width, int Height,
+    string? RemoteApp, string? RemoteAppArgs, string? RemoteAppDir, string Security, bool IgnoreCert,
+    string ClientName, string? DriveName, string? DrivePath);
+
+public abstract record RdpEvent;
+public sealed record RdpResized(int Width, int Height) : RdpEvent;
+public sealed record RdpClipboard(string Text) : RdpEvent;
+public sealed record RdpPointer(int HotX, int HotY, int Width, int Height, byte[]? Bgra, bool Default) : RdpEvent;
+public sealed record RdpState(int State, uint Code, string? Message) : RdpEvent;
+
+public sealed record DirtyRect(int X, int Y, int W, int H)
+{
+    public int Right => X + W;
+    public int Bottom => Y + H;
+    public long Area => (long)W * H;
+    public DirtyRect Union(DirtyRect o)
+    {
+        int x = Math.Min(X, o.X), y = Math.Min(Y, o.Y);
+        return new DirtyRect(x, y, Math.Max(Right, o.Right) - x, Math.Max(Bottom, o.Bottom) - y);
+    }
+    public bool Near(DirtyRect o, int margin) =>
+        X - margin <= o.Right && o.X - margin <= Right && Y - margin <= o.Bottom && o.Y - margin <= Bottom;
+}
+
+/// <summary>
+/// Jedno RDP spojenie cez natívnu knižnicu rsxrdp (FreeRDP 3). Beží vo vlastnom vlákne;
+/// zmeny obrazu sa zbierajú ako „špinavé“ obdĺžniky a odosielateľ si ich vyberá.
+/// </summary>
+public sealed unsafe class RdpSession : IDisposable
+{
+    private IntPtr _handle;
+    private GCHandle _self;
+    private Thread? _thread;
+    private readonly object _dirtyLock = new();
+    private readonly List<DirtyRect> _dirty = new();
+    private readonly SemaphoreSlim _signal = new(0, int.MaxValue);
+    private readonly Channel<RdpEvent> _events = Channel.CreateUnbounded<RdpEvent>();
+    private bool _disposed;
+
+    public ChannelReader<RdpEvent> Events => _events.Reader;
+    public bool Connected { get; private set; }
+
+    public RdpSession()
+    {
+        _self = GCHandle.Alloc(this);
+        var cb = new RsxRdpNative.Callbacks
+        {
+            OnPaint = &OnPaint,
+            OnResize = &OnResize,
+            OnClipboard = &OnClipboard,
+            OnPointer = &OnPointer,
+            OnState = &OnState,
+        };
+        _handle = RsxRdpNative.Create(&cb, GCHandle.ToIntPtr(_self));
+        if (_handle == IntPtr.Zero) throw new InvalidOperationException("FreeRDP kontext sa nepodarilo vytvoriť.");
+    }
+
+    public void Start(RdpConnectOptions o)
+    {
+        _thread = new Thread(() => RunNative(o)) { IsBackground = true, Name = "rsxrdp" };
+        _thread.Start();
+    }
+
+    private void RunNative(RdpConnectOptions o)
+    {
+        var allocs = new List<IntPtr>();
+        IntPtr S(string? s)
+        {
+            if (s == null) return IntPtr.Zero;
+            var p = Marshal.StringToCoTaskMemUTF8(s);
+            allocs.Add(p);
+            return p;
+        }
+        try
+        {
+            var p = new RsxRdpNative.Params
+            {
+                Host = S(o.Host), Port = o.Port, Username = S(o.Username), Domain = S(o.Domain), Password = S(o.Password),
+                Width = o.Width, Height = o.Height, RemoteApp = S(o.RemoteApp), RemoteAppArgs = S(o.RemoteAppArgs),
+                RemoteAppDir = S(o.RemoteAppDir), Security = S(o.Security), IgnoreCert = o.IgnoreCert ? 1 : 0,
+                ClientName = S(o.ClientName), DriveName = S(o.DriveName), DrivePath = S(o.DrivePath),
+            };
+            RsxRdpNative.Run(_handle, &p);
+        }
+        catch (Exception ex)
+        {
+            _events.Writer.TryWrite(new RdpState(2, 0xFFFFFFFF, ex.Message));
+        }
+        finally
+        {
+            foreach (var a in allocs)
+            {
+                // heslo prepíšeme nulami pred uvoľnením
+                int len = 0;
+                while (Marshal.ReadByte(a, len) != 0) len++;
+                for (int i = 0; i < len; i++) Marshal.WriteByte(a, i, 0);
+                Marshal.FreeCoTaskMem(a);
+            }
+            Connected = false;
+            _events.Writer.TryComplete();
+            _signal.Release();
+        }
+    }
+
+    // ---------- Vstup ----------
+    public void Mouse(int x, int y, int buttons) { if (Connected) RsxRdpNative.Mouse(_handle, x, y, buttons); }
+    public void Key(KeyMapper.KeyAction a, bool down)
+    {
+        if (!Connected) return;
+        if (a.Unicode) RsxRdpNative.KeyUnicode(_handle, a.Code, down ? 1 : 0);
+        else RsxRdpNative.KeyScancode(_handle, a.Code, a.Extended ? 1 : 0, down ? 1 : 0);
+    }
+    public void Resize(int w, int h) { if (Connected) RsxRdpNative.Resize(_handle, w, h); }
+    public void SetClipboard(string text) => RsxRdpNative.SetClipboard(_handle, text);
+    public void Stop() { if (_handle != IntPtr.Zero) RsxRdpNative.Stop(_handle); }
+
+    // ---------- Obraz ----------
+    public Task<bool> WaitForChangeAsync(TimeSpan timeout, CancellationToken ct) => _signal.WaitAsync(timeout, ct);
+
+    public List<DirtyRect> TakeDirty()
+    {
+        lock (_dirtyLock)
+        {
+            var list = _dirty.ToList();
+            _dirty.Clear();
+            return list;
+        }
+    }
+
+    /// <summary>Skopíruje oblasti z framebufferu (pod zámkom FreeRDP) a vráti (obdĺžnik, BGRX dáta, stride).</summary>
+    public List<(DirtyRect Rect, byte[] Data, int Stride)> Capture(List<DirtyRect> rects, out int fbWidth, out int fbHeight)
+    {
+        var result = new List<(DirtyRect, byte[], int)>();
+        byte* fb = RsxRdpNative.FbLock(_handle, out fbWidth, out fbHeight, out int stride);
+        try
+        {
+            if (fb == null) return result;
+            foreach (var r0 in rects)
+            {
+                int x = Math.Clamp(r0.X, 0, fbWidth), y = Math.Clamp(r0.Y, 0, fbHeight);
+                int w = Math.Min(r0.Right, fbWidth) - x, h = Math.Min(r0.Bottom, fbHeight) - y;
+                if (w <= 0 || h <= 0) continue;
+                var data = new byte[w * 4 * h];
+                for (int row = 0; row < h; row++)
+                    new ReadOnlySpan<byte>(fb + (long)(y + row) * stride + x * 4, w * 4).CopyTo(data.AsSpan(row * w * 4));
+                result.Add((new DirtyRect(x, y, w, h), data, w * 4));
+            }
+        }
+        finally { RsxRdpNative.FbUnlock(_handle); }
+        return result;
+    }
+
+    private void AddDirty(DirtyRect r)
+    {
+        lock (_dirtyLock)
+        {
+            for (int i = 0; i < _dirty.Count; i++)
+            {
+                if (_dirty[i].Near(r, 16))
+                {
+                    r = _dirty[i].Union(r);
+                    _dirty.RemoveAt(i);
+                    i = -1; // znova prejsť, zlúčený obdĺžnik môže zasiahnuť ďalšie
+                }
+            }
+            _dirty.Add(r);
+            if (_dirty.Count > 12)
+            {
+                var all = _dirty.Aggregate((a, b) => a.Union(b));
+                _dirty.Clear();
+                _dirty.Add(all);
+            }
+        }
+        if (_signal.CurrentCount == 0) _signal.Release();
+    }
+
+    // ---------- Callbacky z natívneho vlákna ----------
+    private static RdpSession? From(IntPtr user) => GCHandle.FromIntPtr(user).Target as RdpSession;
+
+    [UnmanagedCallersOnly(CallConvs = new[] { typeof(CallConvCdecl) })]
+    private static void OnPaint(IntPtr user, int x, int y, int w, int h) => From(user)?.AddDirty(new DirtyRect(x, y, w, h));
+
+    [UnmanagedCallersOnly(CallConvs = new[] { typeof(CallConvCdecl) })]
+    private static void OnResize(IntPtr user, int w, int h)
+    {
+        var s = From(user);
+        if (s == null) return;
+        s._events.Writer.TryWrite(new RdpResized(w, h));
+        s.AddDirty(new DirtyRect(0, 0, w, h));
+    }
+
+    [UnmanagedCallersOnly(CallConvs = new[] { typeof(CallConvCdecl) })]
+    private static void OnClipboard(IntPtr user, IntPtr utf8)
+    {
+        var text = Marshal.PtrToStringUTF8(utf8);
+        if (text != null) From(user)?._events.Writer.TryWrite(new RdpClipboard(text.TrimEnd('\0')));
+    }
+
+    [UnmanagedCallersOnly(CallConvs = new[] { typeof(CallConvCdecl) })]
+    private static void OnPointer(IntPtr user, int hotX, int hotY, int w, int h, IntPtr bgra)
+    {
+        var s = From(user);
+        if (s == null) return;
+        byte[]? data = null;
+        if (bgra != IntPtr.Zero && w > 0 && h > 0)
+        {
+            data = new byte[w * h * 4];
+            Marshal.Copy(bgra, data, 0, data.Length);
+        }
+        s._events.Writer.TryWrite(new RdpPointer(hotX, hotY, w, h, data, hotX < 0));
+    }
+
+    [UnmanagedCallersOnly(CallConvs = new[] { typeof(CallConvCdecl) })]
+    private static void OnState(IntPtr user, int state, uint code, IntPtr message)
+    {
+        var s = From(user);
+        if (s == null) return;
+        if (state == 1) s.Connected = true;
+        if (state == 2) s.Connected = false;
+        s._events.Writer.TryWrite(new RdpState(state, code, Marshal.PtrToStringUTF8(message)));
+    }
+
+    public void Dispose()
+    {
+        if (_disposed) return;
+        _disposed = true;
+        Stop();
+        _thread?.Join(TimeSpan.FromSeconds(10));
+        if (_thread == null || !_thread.IsAlive)
+        {
+            RsxRdpNative.Free(_handle);
+            _handle = IntPtr.Zero;
+            _self.Free();
+        }
+    }
+}

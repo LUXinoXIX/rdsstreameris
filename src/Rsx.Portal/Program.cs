@@ -37,12 +37,12 @@ builder.Services.AddSingleton(paths);
 builder.Services.AddSingleton<PortalDb>();
 builder.Services.AddSingleton<CredentialVault>();
 builder.Services.AddSingleton<TunnelRegistry>();
-builder.Services.AddSingleton<GuacTunnelHandler>();
+builder.Services.AddSingleton<Rsx.Portal.Rdp.NativeTunnelHandler>();
 builder.Services.AddSingleton<RadiusClient>();
 builder.Services.AddSingleton<RemoteAppPublisher>();
 builder.Services.AddSingleton<RdpFileBuilder>();
 builder.Services.AddScoped<AuthService>();
-builder.Services.AddHostedService<GuacdWatchdog>();
+builder.Services.AddHostedService<MaintenanceService>();
 
 // Konektor overenia hesla (Windows / LDAP / Demo) podľa konfigurácie.
 builder.Services.AddSingleton<IPasswordVerifier>(sp =>

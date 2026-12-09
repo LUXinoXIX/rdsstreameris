@@ -26,7 +26,7 @@ const ERRORS: Record<number, string> = {
   0x0202: 'Server neodpovedá (časový limit).',
   0x0203: 'Spojenie so serverom aplikácií zlyhalo.',
   0x0205: 'Relácia sa používa inde.',
-  0x0207: 'Streamovací server (guacd) nie je dostupný. Kontaktujte správcu.',
+  0x0207: 'Streamovacie jadro portálu nie je dostupné. Kontaktujte správcu.',
   0x0208: 'Server aplikácií nie je dostupný.',
   0x0209: 'Relácia bola prevzatá iným pripojením.',
   0x020A: 'Relácia vypršala pre nečinnosť.',

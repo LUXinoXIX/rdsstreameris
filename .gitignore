@@ -19,3 +19,5 @@ src/Rsx.Portal/data/
 *.gif
 *.bmp
 installer/build/
+native/build/
+.vcpkg-cache/

@@ -4,17 +4,15 @@
 
 - **Windows Server 2025** (na test stačí aj Server 2022 / Windows 11 Pro – inštalátor len upozorní).
 - Rola **RD Session Host** (inštalátor ju vie doinštalovať) a licencie RDS CAL pre ostrú prevádzku.
-- **Virtualizácia pre WSL2** – na virtuálnom serveri zapnite vnorenú virtualizáciu
-  (Hyper-V: `Set-VMProcessor -VMName <vm> -ExposeVirtualizationExtensions $true`).
-  Ak to nejde, guacd môže bežať na samostatnom Linux VM / v Dockeri (pozri bod 6).
-- Účet správcu servera s heslom (spúšťa guacd vo WSL2 pri štarte servera).
+- Nič ďalšie: portál je čisto natívna Windows služba (bez WSL, Linuxu a Dockeru), funguje aj na virtuálnom serveri
+  bez vnorenej virtualizácie. .NET aj RDP jadro sú súčasťou inštalátora.
 - AD skupina pre administrátorov portálu, napr. `RSX-Admins` (na test mimo domény: lokálna skupina s rovnakým názvom).
 
 ## 2. Stiahnutie
 
 Inštalátory sú v [GitHub Releases](../../releases) (predbežné vydania `vX.Y.Z-test`):
 
-- `RsxPortal-Server-Setup-<verzia>.exe` – server (≈ 180 MB, obsahuje .NET aj Linux s guacd)
+- `RsxPortal-Server-Setup-<verzia>.exe` – server (obsahuje .NET aj natívne RDP jadro)
 - `RsxPrintAgent-Setup-<verzia>.exe` – klientske PC (tlačový agent)
 
 Inštalátory zatiaľ **nie sú podpísané** certifikátom na podpis kódu – Windows SmartScreen zobrazí varovanie
@@ -24,15 +22,14 @@ Inštalátory zatiaľ **nie sú podpísané** certifikátom na podpis kódu – 
 
 Spustite `RsxPortal-Server-Setup-…exe` ako správca. Sprievodca:
 
-1. **Licencia** a **kontrola predpokladov** (OS, doména, RD Session Host, WSL2, virtualizácia, port 443).
-2. **Komponenty** – Kompletná (portál + guacd vo WSL2) / Len portál (guacd inde). Voliteľne rola RD Session Host.
+1. **Licencia** a **kontrola predpokladov** (OS, doména, RD Session Host, port 443).
+2. **Komponenty** – portál (vždy), pravidlo firewallu, voliteľne rola RD Session Host.
 3. **Active Directory** – Windows/doména (odporúčané) alebo LDAPS; AD skupina administrátorov; predvolená doména.
 4. **Web a certifikát** – DNS meno a port; self-signed (test) / odtlačok z úložiska / PFX.
-5. **Streamovacie jadro** – účet a heslo pre plánovanú úlohu „RSX guacd“ (WSL2), alebo adresa externého guacd.
-6. **Inštalácia** – zapne WSL2 (ak treba **reštart**, guacd sa po reštarte spustí sám), importuje distribúciu
-   `RsxGuacd`, vytvorí službu `RsxPortal`, certifikát a pravidlo firewallu.
+5. **Inštalácia** – vytvorí službu `RsxPortal`, certifikát a pravidlo firewallu. RDP server sa nastaví na FQDN
+   tohto servera (zmeniť sa dá v Administrácii → Systém).
 
-Logy: `C:\ProgramData\RsxPortal\logs\install.log` a `guacd.log`. Inštalačný log Inno Setup: `%TEMP%\Setup Log*.txt`.
+Logy: `C:\ProgramData\RsxPortal\logs\install.log` a Prehliadač udalostí (Application, zdroj RsxPortal). Inštalačný log Inno Setup: `%TEMP%\Setup Log*.txt`.
 
 ## 4. Prvé prihlásenie a test
 
@@ -40,8 +37,8 @@ Logy: `C:\ProgramData\RsxPortal\logs\install.log` a `guacd.log`. Inštalačný l
 2. Prihláste sa účtom zo skupiny administrátorov (`DOMÉNA\meno` alebo `meno@domena`).
 3. Na portáli je ukážková dlaždica **Poznámkový blok** (RemoteApp `RSX_Notepad`) – kliknite na ňu.
    Otvorí sa nová karta s aplikáciou.
-4. **Administrácia → Systém** ukazuje stav guacd a RDP. Ak je guacd „nedostupné“, pozrite `guacd.log`
-   a v Plánovači úloh úlohu „RSX guacd“.
+4. **Administrácia → Systém** ukazuje verziu RDP jadra (napr. `rsxrdp 0.2 / FreeRDP 3.x`) a dostupnosť RDP servera.
+   Ak jadro „nenačítané“, chýba `rsxrdp.dll` v priečinku `portal` (preinštalujte).
 
 ### Testovací scenár
 
@@ -51,7 +48,7 @@ Logy: `C:\ProgramData\RsxPortal\logs\install.log` a `guacd.log`. Inštalačný l
 | 2 | Spustenie aplikácie, zmena veľkosti okna | Rozlíšenie sa prispôsobí |
 | 3 | Celá obrazovka | Skratky Alt+Tab / Win idú do aplikácie (Chrome/Edge, Keyboard Lock) |
 | 4 | Kopírovanie textu tam aj späť | Funguje po povolení schránky v prehliadači |
-| 5 | Tlač z aplikácie na „Tlačiareň portálu“ | S agentom: tlač na lokálnu tlačiareň; bez agenta: stiahne sa PDF |
+| 5 | Tlač | V natívnej verzii **zatiaľ nie je** – doplní sa v ďalšej verzii (tlačiareň portálu → PDF → agent) |
 | 6 | Pretiahnutie súboru do okna | Súbor je na disku „Môj počítač – prenos“; uloženie do priečinka Download na tomto disku ho stiahne |
 | 7 | Zatvorenie karty a opätovné otvorenie | Návrat do rozpracovanej relácie |
 | 8 | Admin → Prihlásenie a MFA → AD heslo + kód | Pri ďalšom prihlásení QR registrácia, záložné kódy, potom kód pri každom prihlásení |
@@ -74,19 +71,14 @@ Agent sa spúšťa pri prihlásení (ikona v lište), počúva len na `127.0.0.1
 Tlačiareň si používateľ vyberie v menu ikony. Chrome/Edge sa pri prvej tlači môžu opýtať na povolenie prístupu
 k zariadeniam v lokálnej sieti – treba povoliť (alebo nastaviť politikou pre adresu portálu).
 
-## 6. guacd mimo servera (záloha bez WSL2)
-
-Na Linux VM: `docker run -d --restart unless-stopped -p 4822:4822 guacamole/guacd:1.6.0`.
-V inštalátore zvoľte „Len portál“ a zadajte adresu VM. Port 4822 povoľte len zo servera s portálom.
-
-## 7. Aktualizácia a odinštalácia
+## 6. Aktualizácia a odinštalácia
 
 - **Aktualizácia**: spustite novší inštalátor. Služba sa zastaví, databáza sa zazálohuje do
   `C:\ProgramData\RsxPortal\backup`, nastavenia zostanú.
-- **Odinštalácia**: Nastavenia → Aplikácie. Inštalátor sa opýta, či ponechať dáta. Odstráni službu, úlohu,
-  pravidlo firewallu a **len vlastné** RemoteApp položky `RSX_*`. .NET ani WSL neodinštaluje.
+- **Odinštalácia**: Nastavenia → Aplikácie. Inštalátor sa opýta, či ponechať dáta. Odstráni službu,
+  pravidlo firewallu a **len vlastné** RemoteApp položky `RSX_*`. .NET neodinštaluje.
 
-## 8. Súbeh s iným RDS launcherom
+## 7. Súbeh s iným RDS launcherom
 
 - Publikuje sa len cez `TSAppAllowList`, iba položky s prefixom `RSX_` a značkou `RsxManaged=1`; cudzie položky sa nemenia.
 - Connection Broker ani RDS kolekcia sa neinštalujú. Procesy sa ukončujú len podľa cesty. Vlastné AppId v inštalátoroch.
@@ -103,13 +95,14 @@ V inštalátore zvoľte „Len portál“ a zadajte adresu VM. Port 4822 povoľt
     "AuthProvider": "Demo",
     "AdminGroups": ["RSX-Admins"],
     "DemoUsers": [ { "Username": "admin", "Password": "Demo123!", "Groups": ["RSX-Admins"] } ],
-    "InitialSystem": { "RdpHost": "rds01.firma.example", "GuacdHost": "127.0.0.1" }
+    "InitialSystem": { "RdpHost": "rds01.firma.example" }
   }
 }
 ```
 
 ## Čo v MVP ešte nie je
 
+- Tlač a zvuk v natívnom RDP jadre (ďalší krok; tlačový agent je pripravený).
 - Agent okien v relácii (prepínacia lišta okien, rozloženie na 2 monitory) – plánované ako ďalší krok.
 - Tlačový agent pre macOS a Linux (Windows je hotový).
 - Prihlásenie Kerberos/SSO bez hesla, konektor Entra ID, upozornenie na blížiacu sa expiráciu hesla.

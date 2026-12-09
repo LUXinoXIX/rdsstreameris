@@ -20,13 +20,6 @@ if ($r.isserver -eq 1) {
     $r.rdsh = [int]($f -and $f.Installed)
 } else { $r.rdsh = -1 }
 
-# WSL a virtualizácia
-$wslFeature = Get-WindowsOptionalFeature -Online -FeatureName Microsoft-Windows-Subsystem-Linux
-$vmpFeature = Get-WindowsOptionalFeature -Online -FeatureName VirtualMachinePlatform
-$r.wsl = [int]($wslFeature.State -eq 'Enabled' -and $vmpFeature.State -eq 'Enabled')
-$cpu = Get-CimInstance Win32_Processor | Select-Object -First 1
-$r.virt = [int]($cs.HypervisorPresent -or $cpu.VirtualizationFirmwareEnabled)
-
 # Port 443
 $p = Get-NetTCPConnection -LocalPort 443 -State Listen
 $r.port443free = [int](-not $p)

@@ -66,17 +66,14 @@ if ($P.AuthProvider -eq 'Ldap') {
     Set-Prop $pc 'Ldap' ([pscustomobject]@{ Server = $P.LdapServer; Port = 636; UseSsl = $true; BaseDn = $P.LdapBaseDn; UpnSuffix = $P.LdapUpnSuffix })
 }
 $initial = [pscustomobject]@{
-    GuacdHost = $P.GuacdHost
-    GuacdPort = [int]$P.GuacdPort
     RdpHost   = $P.RdpHost
     RdpDomain = $P.DefaultDomain
 }
 Set-Prop $pc 'InitialSystem' $initial
-Set-Prop $pc 'GuacdWatchdogTask' $(if ($P.GuacdMode -eq 'wsl') { 'RSX guacd' } else { '' })
 [System.IO.File]::WriteAllText($configPath, ($config | ConvertTo-Json -Depth 8), (New-Object System.Text.UTF8Encoding($false)))
 Write-Log "Zapísaný $configPath"
 
-# Pozn.: InitialSystem portál použije len pri prvom spustení; neskôr sa guacd/RDP nastavenia menia v admine (Systém).
+# Pozn.: InitialSystem portál použije len pri prvom spustení; neskôr sa RDP nastavenia menia v admine (Systém).
 
 # Windows služba
 $exe = Join-Path $P.InstallDir 'portal\RsxPortal.exe'

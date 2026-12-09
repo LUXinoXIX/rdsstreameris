@@ -1,14 +1,11 @@
 ﻿; RSX Portál – serverový inštalátor (Inno Setup 7.1, 64-bit)
-; Zostavenie:  ISCC.exe /DAppVersion=0.1.0 /DPortalDir=..\..\out\portal /DRootfs=..\build\guacd-rootfs.tar.gz RsxServer.iss
+; Zostavenie:  ISCC.exe /DAppVersion=0.1.0 /DPortalDir=..\..\out\portal RsxServer.iss
 
 #ifndef AppVersion
   #define AppVersion "0.1.0"
 #endif
 #ifndef PortalDir
   #define PortalDir "..\..\out\portal"
-#endif
-#ifndef Rootfs
-  #define Rootfs "..\build\guacd-rootfs.tar.gz"
 #endif
 
 [Setup]
@@ -43,21 +40,18 @@ VersionInfoDescription=RSX Portál – serverový inštalátor
 Name: "sk"; MessagesFile: "compiler:Languages\Slovak.isl"
 
 [Types]
-Name: "full"; Description: "Kompletná inštalácia (portál + streamovacie jadro vo WSL2)"
-Name: "portalonly"; Description: "Len portál (guacd beží inde, napr. Linux VM)"
+Name: "full"; Description: "Kompletná inštalácia (natívna Windows služba, bez WSL a bez Linuxu)"
 Name: "custom"; Description: "Vlastná"; Flags: iscustom
 
 [Components]
-Name: "portal"; Description: "Portál a administrácia (Windows služba, HTTPS)"; Types: full portalonly custom; Flags: fixed
-Name: "guacd"; Description: "Streamovacie jadro Apache Guacamole (guacd vo WSL2)"; Types: full
-Name: "firewall"; Description: "Pravidlo firewallu pre HTTPS port portálu"; Types: full portalonly
+Name: "portal"; Description: "Portál, administrácia a natívne streamovacie jadro (Windows služba, HTTPS)"; Types: full custom; Flags: fixed
+Name: "firewall"; Description: "Pravidlo firewallu pre HTTPS port portálu"; Types: full
 Name: "rdsrole"; Description: "Nainštalovať rolu RD Session Host, ak chýba (vyžaduje reštart)"
 
 [Files]
 Source: "{#PortalDir}\*"; DestDir: "{app}\portal"; Flags: ignoreversion recursesubdirs createallsubdirs; Components: portal
 Source: "scripts\*.ps1"; DestDir: "{app}\scripts"; Flags: ignoreversion
 Source: "scripts\check-prereqs.ps1"; Flags: dontcopy
-Source: "{#Rootfs}"; DestDir: "{app}\wsl"; DestName: "guacd-rootfs.tar.gz"; Flags: ignoreversion nocompression; Components: guacd
 
 [Dirs]
 Name: "{commonappdata}\RsxPortal"; Flags: uninsneveruninstall
@@ -74,9 +68,6 @@ var
   WebPage: TInputQueryWizardPage;
   CertModePage: TInputOptionWizardPage;
   CertPage: TInputQueryWizardPage;
-  CoreModePage: TInputOptionWizardPage;
-  WslPage: TInputQueryWizardPage;
-  ExternalPage: TInputQueryWizardPage;
   Prereq: TArrayOfString;
   NeedsReboot: Boolean;
   InstallErrors: String;
@@ -148,8 +139,6 @@ begin
   S := S + 'Práva správcu: OK' + #13#10;
   S := S + 'Člen domény: ' + YesNo(PrereqValue('domainjoined'), 'áno (' + PrereqValue('domain') + ')', 'nie – prihlásenie pôjde cez lokálne účty servera alebo LDAP', '?') + #13#10;
   S := S + 'Rola RD Session Host: ' + YesNo(PrereqValue('rdsh'), 'nainštalovaná', 'CHÝBA – zaškrtnite komponent „Nainštalovať rolu RD Session Host“ alebo ju doinštalujte', 'nedá sa zistiť (nie je server)') + #13#10;
-  S := S + 'WSL2: ' + YesNo(PrereqValue('wsl'), 'zapnuté', 'nie je zapnuté – inštalátor ho zapne (bude treba reštart)', '?') + #13#10;
-  S := S + 'Virtualizácia pre WSL2: ' + YesNo(PrereqValue('virt'), 'dostupná', 'NEDOSTUPNÁ – na VM zapnite vnorenú virtualizáciu, alebo zvoľte guacd mimo servera (Linux VM)', '?') + #13#10;
   S := S + 'Port 443: ' + YesNo(PrereqValue('port443free'), 'voľný', 'OBSADENÝ procesom ' + PrereqValue('port443owner') + ' – zvoľte iný port', '?') + #13#10;
   if PrereqValue('serviceexists') = '1' then
     S := S + #13#10 + 'Nájdená existujúca inštalácia – vykoná sa aktualizácia (databáza sa pred zmenou zálohuje).' + #13#10;
@@ -200,26 +189,6 @@ begin
   CertPage.Add('Odtlačok (thumbprint) certifikátu:', False);
   CertPage.Add('Cesta k PFX súboru:', False);
   CertPage.Add('Heslo PFX:', True);
-
-  CoreModePage := CreateInputOptionPage(CertPage.ID, 'Streamovacie jadro', 'Kde beží guacd (Apache Guacamole)?', '', True, False);
-  CoreModePage.Add('Na tomto serveri vo WSL2 (inštalátor ho nasadí)');
-  CoreModePage.Add('Na inom stroji (Linux VM / Docker) – zadám adresu');
-  CoreModePage.SelectedValueIndex := StrToIntDef(GetPreviousData('CoreMode', '0'), 0);
-
-  WslPage := CreateInputQueryPage(CoreModePage.ID, 'Streamovacie jadro – WSL2', 'Účet pre plánovanú úlohu',
-    'WSL distribúcie patria konkrétnemu účtu. guacd spustí plánovaná úloha pri štarte servera pod týmto účtom (musí byť správca servera). ' +
-    'Pri aktualizácii môžete heslo nechať prázdne – existujúca úloha sa ponechá.');
-  WslPage.Add('Účet (DOMÉNA\meno):', False);
-  WslPage.Add('Heslo:', True);
-  WslPage.Values[0] := GetPreviousData('TaskUser', GetEnv('USERDOMAIN') + '\' + GetUserNameString());
-
-  ExternalPage := CreateInputQueryPage(WslPage.ID, 'Streamovacie jadro – externý guacd', 'Adresa guacd', 'guacd musí byť dostupný len z tohto servera (port 4822 nikdy nie na internet).');
-  ExternalPage.Add('Hostiteľ guacd:', False);
-  ExternalPage.Add('Port:', False);
-  ExternalPage.Add('RDP server tak, ako ho vidí guacd (FQDN tohto servera):', False);
-  ExternalPage.Values[0] := GetPreviousData('GuacdHost', '');
-  ExternalPage.Values[1] := GetPreviousData('GuacdPort', '4822');
-  ExternalPage.Values[2] := GetPreviousData('RdpHost', ComputerFqdn());
 end;
 
 function GetHostName(Param: String): String;
@@ -232,19 +201,11 @@ begin
   Result := Trim(WebPage.Values[1]);
 end;
 
-function UseWslCore(): Boolean;
-begin
-  Result := WizardIsComponentSelected('guacd') and (CoreModePage.SelectedValueIndex = 0);
-end;
-
 function ShouldSkipPage(PageID: Integer): Boolean;
 begin
   Result := False;
   if (LdapPage <> nil) and (PageID = LdapPage.ID) then Result := AuthModePage.SelectedValueIndex <> 1;
   if (CertPage <> nil) and (PageID = CertPage.ID) then Result := CertModePage.SelectedValueIndex = 0;
-  if (CoreModePage <> nil) and (PageID = CoreModePage.ID) then Result := not WizardIsComponentSelected('guacd');
-  if (WslPage <> nil) and (PageID = WslPage.ID) then Result := not UseWslCore();
-  if (ExternalPage <> nil) and (PageID = ExternalPage.ID) then Result := UseWslCore();
 end;
 
 function NextButtonClick(CurPageID: Integer): Boolean;
@@ -271,15 +232,6 @@ begin
   begin
     if (CertModePage.SelectedValueIndex = 1) and (Trim(CertPage.Values[0]) = '') then begin MsgBox('Zadajte odtlačok certifikátu.', mbError, MB_OK); Result := False; end;
     if (CertModePage.SelectedValueIndex = 2) and not FileExists(Trim(CertPage.Values[1])) then begin MsgBox('PFX súbor neexistuje.', mbError, MB_OK); Result := False; end;
-  end
-  else if CurPageID = WslPage.ID then
-  begin
-    if Trim(WslPage.Values[0]) = '' then begin MsgBox('Zadajte účet pre plánovanú úlohu.', mbError, MB_OK); Result := False; end
-    else if (WslPage.Values[1] = '') and (PrereqValue('serviceexists') <> '1') then begin MsgBox('Zadajte heslo účtu (je potrebné na spúšťanie guacd pri štarte servera).', mbError, MB_OK); Result := False; end;
-  end
-  else if CurPageID = ExternalPage.ID then
-  begin
-    if Trim(ExternalPage.Values[0]) = '' then begin MsgBox('Zadajte hostiteľa guacd.', mbError, MB_OK); Result := False; end;
   end;
 end;
 
@@ -294,11 +246,6 @@ begin
   SetPreviousData(PreviousDataKey, 'HostName', WebPage.Values[0]);
   SetPreviousData(PreviousDataKey, 'Port', WebPage.Values[1]);
   SetPreviousData(PreviousDataKey, 'CertMode', IntToStr(CertModePage.SelectedValueIndex));
-  SetPreviousData(PreviousDataKey, 'CoreMode', IntToStr(CoreModePage.SelectedValueIndex));
-  SetPreviousData(PreviousDataKey, 'TaskUser', WslPage.Values[0]);
-  SetPreviousData(PreviousDataKey, 'GuacdHost', ExternalPage.Values[0]);
-  SetPreviousData(PreviousDataKey, 'GuacdPort', ExternalPage.Values[1]);
-  SetPreviousData(PreviousDataKey, 'RdpHost', ExternalPage.Values[2]);
 end;
 
 function UpdateReadyMemo(Space, NewLine, MemoUserInfoInfo, MemoDirInfo, MemoTypeInfo, MemoComponentsInfo, MemoGroupInfo, MemoTasksInfo: String): String;
@@ -315,8 +262,7 @@ begin
   else S := S + Space + 'LDAPS ' + LdapPage.Values[0] + NewLine;
   S := S + Space + 'Admin skupiny: ' + AuthPage.Values[0] + NewLine;
   S := S + NewLine + 'Streamovacie jadro:' + NewLine;
-  if UseWslCore() then S := S + Space + 'guacd vo WSL2, plánovaná úloha pod účtom ' + WslPage.Values[0] + NewLine
-  else S := S + Space + 'externý guacd ' + ExternalPage.Values[0] + ':' + ExternalPage.Values[1] + NewLine;
+  S := S + Space + 'natívne v službe RsxPortal (RDP na ' + ComputerFqdn() + ')' + NewLine;
   Result := S;
 end;
 
@@ -345,7 +291,7 @@ end;
 
 function BuildParams(): String;
 var
-  AuthProvider, CertMode, GuacdHost, GuacdPort, RdpHost: String;
+  AuthProvider, CertMode: String;
 begin
   if AuthModePage.SelectedValueIndex = 1 then AuthProvider := 'Ldap' else AuthProvider := 'Windows';
   case CertModePage.SelectedValueIndex of
@@ -353,18 +299,6 @@ begin
     2: CertMode := 'pfx';
   else
     CertMode := 'selfsigned';
-  end;
-  if UseWslCore() then
-  begin
-    GuacdHost := '127.0.0.1';
-    GuacdPort := '4822';
-    RdpHost := ComputerFqdn();
-  end
-  else
-  begin
-    GuacdHost := Trim(ExternalPage.Values[0]);
-    GuacdPort := Trim(ExternalPage.Values[1]);
-    RdpHost := Trim(ExternalPage.Values[2]);
   end;
 
   Result := '{' +
@@ -382,12 +316,7 @@ begin
     '"LdapServer":' + JsonEsc(Trim(LdapPage.Values[0])) + ',' +
     '"LdapBaseDn":' + JsonEsc(Trim(LdapPage.Values[1])) + ',' +
     '"LdapUpnSuffix":' + JsonEsc(Trim(LdapPage.Values[2])) + ',' +
-    '"GuacdMode":' + JsonEsc(Iif(UseWslCore(), 'wsl', 'external')) + ',' +
-    '"GuacdHost":' + JsonEsc(GuacdHost) + ',' +
-    '"GuacdPort":' + JsonEsc(GuacdPort) + ',' +
-    '"RdpHost":' + JsonEsc(RdpHost) + ',' +
-    '"TaskUser":' + JsonEsc(Trim(WslPage.Values[0])) + ',' +
-    '"TaskPassword":' + JsonEsc(WslPage.Values[1]) + ',' +
+    '"RdpHost":' + JsonEsc(ComputerFqdn()) + ',' +
     '"Firewall":' + Iif(WizardIsComponentSelected('firewall'), 'true', 'false') +
     '}';
 end;
@@ -415,13 +344,6 @@ begin
       else if Code <> 0 then InstallErrors := InstallErrors + '- Rolu RD Session Host sa nepodarilo nainštalovať.' + #13#10;
     end;
 
-    if UseWslCore() then
-    begin
-      Code := RunScript('setup-wsl.ps1', '-ParamsFile "' + ParamsFile + '"', 'Nasadzujem streamovacie jadro (WSL2 + guacd)… môže trvať niekoľko minút');
-      if Code = 3010 then NeedsReboot := True
-      else if Code <> 0 then InstallErrors := InstallErrors + '- guacd sa zatiaľ nespustil (pozri C:\ProgramData\RsxPortal\logs\guacd.log).' + #13#10;
-    end;
-
     Code := RunScript('configure-portal.ps1', '-ParamsFile "' + ParamsFile + '"', 'Konfigurujem portál, certifikát, službu a firewall…');
     if Code <> 0 then InstallErrors := InstallErrors + '- Konfigurácia portálu skončila s chybou ' + IntToStr(Code) + ' (pozri C:\ProgramData\RsxPortal\logs\install.log).' + #13#10;
   finally
@@ -446,7 +368,7 @@ begin
   if CurUninstallStep = usUninstall then
   begin
     Args := '';
-    if UninstallSilent() or (MsgBox('Ponechať dáta portálu (databáza aplikácií, nastavenia, logá, WSL distribúcia)?' + #13#10 +
+    if UninstallSilent() or (MsgBox('Ponechať dáta portálu (databáza aplikácií, nastavenia, logá)?' + #13#10 +
         'Odporúčané „Áno“, ak plánujete preinštalovanie.', mbConfirmation, MB_YESNO) = IDYES) then
       Args := ' -KeepData';
     Exec(ExpandConstant('{sys}\WindowsPowerShell\v1.0\powershell.exe'),
