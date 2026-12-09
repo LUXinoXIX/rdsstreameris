@@ -251,18 +251,26 @@ jobs:
         continue-on-error: true
         shell: pwsh
         run: |
-          $exe = Get-ChildItem portal\refclient\*.exe -ErrorAction SilentlyContinue | Select-Object -First 1
+          # referenčný FreeRDP klient (wfreerdp) z MSYS2 – zistí, či server posiela okenné príkazy (window orders)
+          & C:\msys64\usr\bin\pacman.exe -S --noconfirm --needed mingw-w64-ucrt-x86_64-freerdp 2>&1 | Select-Object -Last 3
+          $exe = Get-Item C:\msys64\ucrt64\bin\wfreerdp.exe -ErrorAction SilentlyContinue
           if (-not $exe) { Write-Host 'Referenčný klient nie je k dispozícii'; exit 0 }
-          Write-Host "Klient: $($exe.Name)"
-          $env:PATH = "$pwd\portal;$env:PATH"
+          Write-Host "Klient: $($exe.FullName)"
+          $sid = (qwinsta rsxtest 2>$null | Select-String 'rsxtest' | ForEach-Object { ($_.Line.Trim() -split '\s+') | Where-Object { $_ -match '^\d+$' } | Select-Object -First 1 }) | Select-Object -First 1
+          if ($sid) { Write-Host "odhlasujem reláciu $sid"; logoff $sid; Start-Sleep 8 }
+          $env:PATH = "C:\msys64\ucrt64\bin;$env:PATH"
           $env:WLOG_APPENDER = 'FILE'; $env:WLOG_LEVEL = 'DEBUG'
+          $env:WLOG_FILTER = 'com.freerdp.core.window:TRACE,com.freerdp.core.orders:TRACE,com.freerdp.channels.rail.client:TRACE'
           $env:WLOG_FILEAPPENDER_OUTPUT_FILE_PATH = "$env:RUNNER_TEMP"; $env:WLOG_FILEAPPENDER_OUTPUT_FILE_NAME = 'ref.log'
           $p = Start-Process -FilePath $exe.FullName -PassThru -ArgumentList @('/v:127.0.0.1', "/u:$env:TEST_USER", "/p:$env:TEST_PASS", "/d:$env:COMPUTERNAME",
             '/cert:ignore', '/app:program:C:\Windows\System32\notepad.exe', '/size:1280x766')
-          Start-Sleep 45
+          Start-Sleep 60
+          Write-Host "Klient skončil: $($p.HasExited)"
           if (-not $p.HasExited) { Stop-Process $p -Force }
-          Select-String -Path "$env:RUNNER_TEMP\ref.log" -Pattern 'Window|ALTSEC|altsec|ERROR|rail' -ErrorAction SilentlyContinue |
-            Where-Object { $_.Line -notmatch 'Windows::' } | Select-Object -First 120 | ForEach-Object { $_.Line }
+          Select-String -Path "$env:RUNNER_TEMP\ref.log" -Pattern '\]\[(com\.[a-z.]+)\]' -ErrorAction SilentlyContinue |
+            ForEach-Object { $_.Matches[0].Groups[1].Value } | Group-Object | Sort-Object Count -Descending | Format-Table Count, Name -AutoSize | Out-String | Write-Host
+          Select-String -Path "$env:RUNNER_TEMP\ref.log" -Pattern 'Window|ALTSEC|altsec|ERROR|rail|orders' -ErrorAction SilentlyContinue |
+            Where-Object { $_.Line -notmatch 'Windows::' } | Select-Object -First 150 | ForEach-Object { $_.Line }
 
       - name: Zozbierať logy
         if: always()
@@ -281,7 +289,7 @@ jobs:
           Get-Content "$env:RUNNER_TEMP\rsxdata\logs\portal-*.log" -Tail 80 -ErrorAction SilentlyContinue
           Write-Host '===== freerdp (výber) ====='
           Select-String -Path "$env:RUNNER_TEMP\rsxdata\logs\freerdp.log" -Pattern 'com.rsx.rdp|ERROR|WARN|core.window|[Ww]indow|[Oo]rder|wndSupport|RemoteWnd|railSupport|MapSurface|CreateSurface|ERRINFO|fastpath|capabilit' -ErrorAction SilentlyContinue |
-            Where-Object { $_.Line -notmatch 'input_skip|cliprdr|rdpdr|nla|nego|drdynvc|rdpgfx_recv_pdu|rdpgfx_dump|logSurfaceCommand|channels.rail' } | Select-Object -Last 400 | ForEach-Object { $_.Line }
+            Where-Object { $_.Line -notmatch 'input_skip|cliprdr|rdpdr|nla|nego|drdynvc|rdpgfx_recv_pdu|rdpgfx_dump|logSurfaceCommand' } | Select-Object -Last 400 | ForEach-Object { $_.Line }
           Write-Host '===== freerdp: počty riadkov podľa loggera ====='
           Select-String -Path "$env:RUNNER_TEMP\rsxdata\logs\freerdp.log" -Pattern '\]\[(com\.[a-z.]+)\]' -ErrorAction SilentlyContinue |
             ForEach-Object { $_.Matches[0].Groups[1].Value } | Group-Object | Sort-Object Count -Descending | Format-Table Count, Name -AutoSize | Out-String -Width 200
