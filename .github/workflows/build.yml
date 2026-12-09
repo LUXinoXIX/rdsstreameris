@@ -199,7 +199,7 @@ jobs:
           Get-CimInstance Win32_OperatingSystem | Format-List Caption, Version
           Test-NetConnection 127.0.0.1 -Port 3389 | Format-List TcpTestSucceeded
 
-      - name: Spustiť portál
+      - name: Spustiť portál a test v prehliadači (Playwright)
         shell: pwsh
         run: |
           $data = "$env:RUNNER_TEMP\rsxdata"
@@ -215,23 +215,24 @@ jobs:
             }
           }
           $cfg | ConvertTo-Json -Depth 6 | Out-File "$data\config.json" -Encoding utf8
+          Push-Location tests/e2e
+          npm install --no-audit --no-fund 2>&1 | Out-Null
+          npx playwright install chromium 2>&1 | Select-Object -Last 2
+          Pop-Location
           $env:RSX_DATA_DIR = $data
-          Start-Process -FilePath "$pwd\portal\RsxPortal.exe" -WorkingDirectory "$pwd\portal" -RedirectStandardOutput "$env:RUNNER_TEMP\portal-stdout.log" -RedirectStandardError "$env:RUNNER_TEMP\portal-stderr.log"
-          for ($i = 0; $i -lt 30; $i++) {
-            try { if ((Invoke-WebRequest http://127.0.0.1:5080/login -UseBasicParsing -TimeoutSec 3).StatusCode -eq 200) { Write-Host 'Portál beží'; exit 0 } } catch { }
+          $portal = Start-Process -FilePath "$pwd\portal\RsxPortal.exe" -WorkingDirectory "$pwd\portal" -PassThru `
+            -RedirectStandardOutput "$env:RUNNER_TEMP\portal-stdout.log" -RedirectStandardError "$env:RUNNER_TEMP\portal-stderr.log"
+          $up = $false
+          for ($i = 0; $i -lt 40 -and -not $up; $i++) {
             Start-Sleep 2
+            try { $up = (Invoke-WebRequest http://127.0.0.1:5080/login -UseBasicParsing -TimeoutSec 3).StatusCode -eq 200 } catch { }
           }
-          Get-Content "$env:RUNNER_TEMP\portal-stdout.log", "$env:RUNNER_TEMP\portal-stderr.log" -ErrorAction SilentlyContinue
-          Write-Error 'Portál nenaštartoval'; exit 1
-
-      - name: Test v prehliadači (Playwright)
-        working-directory: tests/e2e
-        shell: pwsh
-        run: |
-          npm install --no-audit --no-fund
-          npx playwright install chromium
+          Write-Host "Portál beží: $up, proces ukončený: $($portal.HasExited)"
           $env:OUT_DIR = "$env:GITHUB_WORKSPACE\e2e-out"
-          node remoteapp.mjs
+          node tests/e2e/remoteapp.mjs
+          $code = $LASTEXITCODE
+          Write-Host "Portál po teste ukončený: $($portal.HasExited) (kód $($portal.ExitCode))"
+          exit $code
 
       - name: Zozbierať logy
         if: always()
@@ -243,6 +244,16 @@ jobs:
           Get-WinEvent -LogName 'Microsoft-Windows-TerminalServices-LocalSessionManager/Operational' -MaxEvents 40 -ErrorAction SilentlyContinue |
             Format-List TimeCreated, Id, Message | Out-File e2e-out\lsm-events.txt
           qwinsta | Out-File e2e-out\qwinsta.txt
+          # Artefakty nie sú vždy dostupné, preto dôležité časti aj priamo do výpisu jobu.
+          Write-Host '===== portal stdout/stderr ====='
+          Get-Content "$env:RUNNER_TEMP\portal-std*.log" -Tail 60 -ErrorAction SilentlyContinue
+          Write-Host '===== portal log ====='
+          Get-Content "$env:RUNNER_TEMP\rsxdata\logs\portal-*.log" -Tail 80 -ErrorAction SilentlyContinue
+          Write-Host '===== freerdp (výber) ====='
+          Select-String -Path "$env:RUNNER_TEMP\rsxdata\logs\freerdp.log" -Pattern 'com.rsx.rdp|ERROR|WARN|core.window|WindowCreate|WindowUpdate|Window order|wndSupport|RemoteWnd|railSupport|MapSurface|CreateSurface|ERRINFO' -ErrorAction SilentlyContinue |
+            Select-Object -Last 250 | ForEach-Object { $_.Line }
+          Write-Host '===== LSM ====='
+          Get-Content e2e-out\lsm-events.txt -TotalCount 80 -ErrorAction SilentlyContinue
 
       - uses: actions/upload-artifact@v7
         if: always()

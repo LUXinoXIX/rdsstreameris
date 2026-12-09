@@ -14,6 +14,13 @@ fs.mkdirSync(out, { recursive: true });
 const log = [];
 const note = (m) => { const l = `${new Date().toISOString()} ${m}`; console.log(l); log.push(l); };
 
+// Malý JPEG aj do výpisu (base64 medzi značkami) – artefakty nemusia byť dostupné každému, kto výsledok číta.
+async function shot(page, name) {
+  await page.screenshot({ path: path.join(out, `${name}.png`) });
+  const jpg = await page.screenshot({ type: 'jpeg', quality: 45, scale: 'css' });
+  console.log(`===IMG ${name} ${jpg.toString('base64')} IMG===`);
+}
+
 const browser = await chromium.launch();
 const page = await (await browser.newContext({ viewport: { width: 1280, height: 800 } })).newPage();
 page.on('console', (m) => note(`console.${m.type()}: ${m.text()}`));
@@ -29,7 +36,7 @@ try {
   await page.goto(`${base}/app/notepad`);
   for (const s of [5, 10, 20]) {
     await page.waitForTimeout(s === 5 ? 5000 : (s === 10 ? 5000 : 10000));
-    await page.screenshot({ path: path.join(out, `01-po-${s}s.png`) });
+    await shot(page, `01-po-${s}s`);
     note(`stav po ${s}s: ${await page.getAttribute('.dot', 'class').catch(() => '?')}, overlay: ${await page.locator('.overlay').count() ? await page.locator('.overlay').innerText() : 'žiadny'}`);
   }
   await page.mouse.click(640, 420);
@@ -37,7 +44,7 @@ try {
   await page.keyboard.press('Enter');
   await page.keyboard.type('Druhy riadok');
   await page.waitForTimeout(3000);
-  await page.screenshot({ path: path.join(out, '02-po-pisani.png') });
+  await shot(page, '02-po-pisani');
 
   // podiel nečiernych pixelov na plátne – hrubá kontrola, či sa okno vykreslilo
   const stats = await page.evaluate(() => {
@@ -55,7 +62,7 @@ try {
   ok = true;
 } catch (e) {
   note(`CHYBA: ${e?.stack ?? e}`);
-  await page.screenshot({ path: path.join(out, '99-chyba.png') }).catch(() => {});
+  await shot(page, '99-chyba').catch(() => {});
 } finally {
   fs.writeFileSync(path.join(out, 'priebeh.txt'), log.join('\n'), 'utf8');
   await browser.close();
