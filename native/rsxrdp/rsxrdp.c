@@ -16,6 +16,7 @@
 #include <winpr/string.h>
 #include <winpr/crypto.h>
 #include <winpr/ssl.h>
+#include <winpr/sysinfo.h>
 #include <freerdp/freerdp.h>
 #include <freerdp/log.h>
 #include <inttypes.h>
@@ -63,7 +64,14 @@ typedef struct
 	char* local_clip; /* UTF-8 text, ktorý ponúkame serveru */
 	CRITICAL_SECTION clip_lock;
 	BOOL connected;
+	/* Opakované spustenie RemoteApp, keď server ešte nemá pripravenú reláciu
+	 * (napr. rýchle opätovné pripojenie do odpojenej/končiacej relácie). */
+	int rail_retries;
+	UINT64 rail_retry_at;
 } rsxContext;
+
+#define RSX_RAIL_MAX_RETRIES 6
+#define RSX_RAIL_RETRY_DELAY_MS 1500
 
 static rsxContext* ctx_of(rdpContext* c)
 {
@@ -200,7 +208,21 @@ static UINT rsx_rail_exec_result(RailClientContext* rail, const RAIL_EXEC_RESULT
 {
 	rsxContext* ctx = (rsxContext*)rail->custom;
 	WLog_INFO(RSX_TAG, "RAIL exec result: %" PRIu16 " (raw 0x%08" PRIx32 ")", r->execResult, r->rawResult);
-	if (r->execResult != RAIL_EXEC_S_OK)
+	if (r->execResult == RAIL_EXEC_S_OK)
+	{
+		ctx->rail_retries = 0;
+		ctx->rail_retry_at = 0;
+		return CHANNEL_RC_OK;
+	}
+	if ((r->execResult == RAIL_EXEC_E_HOOK_NOT_LOADED || r->execResult == RAIL_EXEC_E_SESSION_LOCKED) &&
+	    ctx->rail_retries < RSX_RAIL_MAX_RETRIES)
+	{
+		ctx->rail_retries++;
+		ctx->rail_retry_at = GetTickCount64() + RSX_RAIL_RETRY_DELAY_MS;
+		WLog_INFO(RSX_TAG, "RAIL server not ready, retrying RemoteApp start (%d/%d)", ctx->rail_retries,
+		          RSX_RAIL_MAX_RETRIES);
+		return CHANNEL_RC_OK;
+	}
 	{
 		if (ctx->cb.on_state)
 			ctx->cb.on_state(ctx->user, 3, r->execResult, "RemoteApp sa nepodarilo spustiť");
@@ -610,6 +632,13 @@ RSX_API int32_t RSX_CALL rsx_run(void* h, const rsx_params* p)
 		}
 		if (WaitForSingleObject(ctx->stop_event, 0) == WAIT_OBJECT_0)
 			break;
+		if (ctx->rail_retry_at && ctx->rail && GetTickCount64() >= ctx->rail_retry_at)
+		{
+			ctx->rail_retry_at = 0;
+			UINT rc = client_rail_server_start_cmd(ctx->rail);
+			if (rc != CHANNEL_RC_OK)
+				WLog_WARN(RSX_TAG, "RAIL retry failed: 0x%08" PRIx32, rc);
+		}
 		if (!freerdp_check_event_handles(context))
 		{
 			if (freerdp_get_last_error(context) == FREERDP_ERROR_SUCCESS)
