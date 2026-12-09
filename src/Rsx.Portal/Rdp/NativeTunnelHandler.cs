@@ -281,7 +281,7 @@ public sealed partial class NativeTunnelHandler(TunnelRegistry registry, DataPat
                             {
                                 var png = PngEncoder.Encode(data, rect.W, rect.H, stride, alpha: false);
                                 var s = NextStream().ToString();
-                                await SendI("img", s, "12", "0", "image/png", rect.X.ToString(), rect.Y.ToString());
+                                await SendI("img", s, "14", "0", "image/png", rect.X.ToString(), rect.Y.ToString());
                                 await SendBlobs(s, png);
                                 await SendI("end", s);
                             }

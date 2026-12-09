@@ -958,9 +958,10 @@ RSX_API int32_t RSX_CALL rsx_run(void* h, const rsx_params* p)
 	freerdp_settings_set_bool(s, FreeRDP_SupportDisplayControl, TRUE);
 	freerdp_settings_set_bool(s, FreeRDP_DynamicResolutionUpdate, TRUE);
 	/* Grafický kanál RDPGFX (bez H.264 – dekódujeme softvérovo: RemoteFX progressive, planar, ClearCodec). */
-	/* RSX_RAIL_MODE=legacy: starý režim bez RDPGFX/HiDef (na porovnanie a ako záloha). */
+	/* Predvolene klasický RemoteApp (bitmapové aktualizácie bez RDPGFX/HiDef) – server pri HiDef
+	   neposiela polohu okien. RSX_RAIL_MODE=gfx zapne experimentálny režim RDPGFX+HiDef. */
 	const char* rail_mode = getenv("RSX_RAIL_MODE");
-	const BOOL legacy = rail_mode && strcmp(rail_mode, "legacy") == 0;
+	const BOOL legacy = !(rail_mode && strcmp(rail_mode, "gfx") == 0);
 	/* RSX_RAIL_MODE=shell: bez RemoteApp – celá relácia s programom ako počiatočným shellom (experiment). */
 	const BOOL shell_mode = rail_mode && strcmp(rail_mode, "shell") == 0;
 	WLog_INFO(RSX_TAG, "graphics mode: %s", legacy ? "legacy" : "gfx+hidef");
