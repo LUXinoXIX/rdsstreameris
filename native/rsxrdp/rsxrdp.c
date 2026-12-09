@@ -873,6 +873,48 @@ static int rsx_write_pdu(rdpTransport* transport, wStream* s)
 	return rsx_orig_io.WritePdu(transport, s);
 }
 
+/* Diagnostika: počty fast-path aktualizácií podľa typu (0 = kreslené/okenné príkazy, 1 = bitmapy, ...). */
+static volatile LONG rsx_fp_count[16];
+static UINT64 rsx_fp_logged_at;
+
+static void rsx_count_fastpath(const BYTE* b, size_t n)
+{
+	if (n < 3 || (b[0] & 0x03) != 0 || (b[0] & 0xC0) != 0)
+		return; /* nie fast-path alebo šifrované RDP šifrovaním */
+	size_t o = 1;
+	size_t len = b[o++];
+	if (len & 0x80)
+	{
+		if (o >= n)
+			return;
+		len = ((len & 0x7F) << 8) | b[o++];
+	}
+	if (len > n)
+		len = n;
+	while (o + 3 <= len)
+	{
+		const BYTE h = b[o++];
+		if (((h >> 6) & 0x03) == 2)
+			o++; /* compressionFlags */
+		if (o + 2 > len)
+			break;
+		const UINT16 size = (UINT16)(b[o] | (b[o + 1] << 8));
+		o += 2;
+		InterlockedIncrement(&rsx_fp_count[h & 0x0F]);
+		o += size;
+	}
+	const UINT64 now = GetTickCount64();
+	if (now - rsx_fp_logged_at > 10000)
+	{
+		rsx_fp_logged_at = now;
+		WLog_INFO(RSX_TAG, "diag: fastpath updates orders=%ld bitmap=%ld palette=%ld sync=%ld surfcmds=%ld ptr=%ld other=%ld",
+		          rsx_fp_count[0], rsx_fp_count[1], rsx_fp_count[2], rsx_fp_count[3], rsx_fp_count[4],
+		          rsx_fp_count[5] + rsx_fp_count[6] + rsx_fp_count[7] + rsx_fp_count[8] + rsx_fp_count[9] +
+		              rsx_fp_count[10] + rsx_fp_count[11],
+		          rsx_fp_count[12] + rsx_fp_count[13] + rsx_fp_count[14] + rsx_fp_count[15]);
+	}
+}
+
 static int rsx_read_pdu(rdpTransport* transport, wStream* s)
 {
 	const int rc = rsx_orig_io.ReadPdu(transport, s);
@@ -882,7 +924,16 @@ static int rsx_read_pdu(rdpTransport* transport, wStream* s)
 		size_t n = Stream_GetPosition(s);
 		if (n < 8)
 			n = Stream_Length(s);
-		rsx_inspect_caps(ctx_of(context), Stream_Buffer(s), n, FALSE);
+		if (Stream_Buffer(s)[0] == 3)
+		{
+			rsx_inspect_caps(ctx_of(context), Stream_Buffer(s), n, FALSE);
+			/* slow-path dáta: typ share data PDU (2 = update) */
+			static volatile LONG slow;
+			if (InterlockedIncrement(&slow) % 200 == 1)
+				WLog_INFO(RSX_TAG, "diag: slow-path pdu #%ld len %" PRIuz, slow, n);
+		}
+		else
+			rsx_count_fastpath(Stream_Buffer(s), n);
 	}
 	return rc;
 }
