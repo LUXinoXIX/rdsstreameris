@@ -114,6 +114,15 @@ jobs:
           Write-Host "rsxrdp: $v"
           if ($v -notmatch 'RC4 OK, MD4 OK') { Write-Error "RDP jadro nemá RC4/MD4: $v"; exit 1 }
 
+      - name: Referenčný FreeRDP klient pre test (ak ho vcpkg zostavil)
+        shell: pwsh
+        run: |
+          $exes = Get-ChildItem "$env:VCPKG_INSTALLATION_ROOT\installed\x64-windows-rsx" -Recurse -Include *freerdp*.exe -ErrorAction SilentlyContinue |
+            Where-Object { $_.FullName -notmatch '\\debug\\' }
+          $exes | ForEach-Object { Write-Host $_.FullName }
+          New-Item -ItemType Directory -Force out/portal/refclient | Out-Null
+          $exes | ForEach-Object { Copy-Item $_.FullName out/portal/refclient/ }
+
       - uses: actions/upload-artifact@v7
         with:
           name: portal-build
@@ -233,6 +242,24 @@ jobs:
           $code = $LASTEXITCODE
           Write-Host "Portál po teste ukončený: $($portal.HasExited) (kód $($portal.ExitCode))"
           exit $code
+
+      - name: Referenčný test s FreeRDP klientom (porovnanie okenných príkazov)
+        if: always()
+        continue-on-error: true
+        shell: pwsh
+        run: |
+          $exe = Get-ChildItem portal\refclient\*.exe -ErrorAction SilentlyContinue | Select-Object -First 1
+          if (-not $exe) { Write-Host 'Referenčný klient nie je k dispozícii'; exit 0 }
+          Write-Host "Klient: $($exe.Name)"
+          $env:PATH = "$pwd\portal;$env:PATH"
+          $env:WLOG_APPENDER = 'FILE'; $env:WLOG_LEVEL = 'DEBUG'
+          $env:WLOG_FILEAPPENDER_OUTPUT_FILE_PATH = "$env:RUNNER_TEMP"; $env:WLOG_FILEAPPENDER_OUTPUT_FILE_NAME = 'ref.log'
+          $p = Start-Process -FilePath $exe.FullName -PassThru -ArgumentList @('/v:127.0.0.1', "/u:$env:TEST_USER", "/p:$env:TEST_PASS", "/d:$env:COMPUTERNAME",
+            '/cert:ignore', '/app:program:C:\Windows\System32\notepad.exe', '/size:1280x766')
+          Start-Sleep 45
+          if (-not $p.HasExited) { Stop-Process $p -Force }
+          Select-String -Path "$env:RUNNER_TEMP\ref.log" -Pattern 'Window|ALTSEC|altsec|ERROR|rail' -ErrorAction SilentlyContinue |
+            Where-Object { $_.Line -notmatch 'Windows::' } | Select-Object -First 120 | ForEach-Object { $_.Line }
 
       - name: Zozbierať logy
         if: always()
