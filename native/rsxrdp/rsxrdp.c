@@ -41,6 +41,7 @@
 #include <freerdp/error.h>
 #include <freerdp/event.h>
 #include <freerdp/version.h>
+#include <freerdp/transport_io.h>
 #include <freerdp/gdi/gfx.h>
 #include <freerdp/client/rdpgfx.h>
 #include <freerdp/codec/color.h>
@@ -90,6 +91,9 @@ typedef struct
 		BOOL used;
 	} windows[64];
 	volatile LONG recompose_pending;
+	/* Podporované kreslené príkazy klienta pred vyjednaním (pozri rsx_write_pdu). */
+	BYTE order_support_default[32];
+	BOOL order_patch;
 } rsxContext;
 
 #define RSX_RAIL_MAX_RETRIES 6
@@ -766,6 +770,123 @@ static void rsx_on_channel_disconnected(void* context, const ChannelDisconnected
 		freerdp_client_OnChannelDisconnectedEventHandler(context, e);
 }
 
+/* ---------------- Vyjednanie schopností (Confirm Active) ----------------
+ * FreeRDP pri čítaní Demand Active zníži zoznam kreslených príkazov klienta na prienik so serverom.
+ * Nové Windows Servery (2022/2025) neohlasujú žiadne primárne príkazy, takže klient potom v Confirm Active
+ * ohlási prázdnu podporu – a server mu prestane posielať aj okenné príkazy RemoteApp (mstsc ich dostáva,
+ * lebo ohlasuje vlastnú podporu). Preto do odchádzajúceho Confirm Active vrátime pôvodný zoznam klienta. */
+
+static rdpTransportIo rsx_orig_io;
+
+static void rsx_hex(char* out, size_t outlen, const BYTE* p, size_t n)
+{
+	size_t o = 0;
+	for (size_t i = 0; i < n && o + 3 < outlen; i++)
+		o += (size_t)sprintf_s(out + o, outlen - o, "%02x", p[i]);
+	out[o] = 0;
+}
+
+/* Nájde začiatok zoznamu capability setov v Demand/Confirm Active (slow-path, bez RDP šifrovania). */
+static BYTE* rsx_find_caps(BYTE* b, size_t n, BOOL outgoing, UINT16* pduType, BYTE** end)
+{
+	if (n < 20 || b[0] != 3 || b[5] != 0xF0)
+		return NULL;
+	size_t o = 7;
+	const BYTE mcs = (BYTE)(b[o] >> 2);
+	if (mcs != (outgoing ? 25 : 26)) /* SendDataRequest / SendDataIndication */
+		return NULL;
+	o += 1 + 2 + 2 + 1; /* type, initiator, channelId, flags */
+	if (o >= n)
+		return NULL;
+	o += (b[o] & 0x80) ? 2 : 1; /* PER length */
+	if (o + 6 > n)
+		return NULL;
+	const UINT16 type = (UINT16)(b[o + 2] | (b[o + 3] << 8));
+	*pduType = (UINT16)(type & 0x0F);
+	if (*pduType != (outgoing ? 3 : 1)) /* CONFIRMACTIVE / DEMANDACTIVE */
+		return NULL;
+	o += 6 + 4; /* share control header, shareId */
+	if (outgoing)
+		o += 2; /* originatorId */
+	if (o + 4 > n)
+		return NULL;
+	const UINT16 lenSrc = (UINT16)(b[o] | (b[o + 1] << 8));
+	const UINT16 lenCaps = (UINT16)(b[o + 2] | (b[o + 3] << 8));
+	o += 4 + lenSrc;
+	if (o + lenCaps > n || lenCaps < 4)
+		return NULL;
+	*end = b + o + lenCaps;
+	return b + o + 4; /* numberCapabilities + pad */
+}
+
+static void rsx_inspect_caps(rsxContext* ctx, BYTE* b, size_t n, BOOL outgoing)
+{
+	UINT16 pduType = 0;
+	BYTE* end = NULL;
+	BYTE* c = rsx_find_caps(b, n, outgoing, &pduType, &end);
+	if (!c)
+		return;
+	const char* dir = outgoing ? "confirm active" : "demand active";
+	while (c + 4 <= end)
+	{
+		const UINT16 type = (UINT16)(c[0] | (c[1] << 8));
+		const UINT16 len = (UINT16)(c[2] | (c[3] << 8));
+		if (len < 4 || c + len > end)
+			break;
+		char hex[200];
+		if (type == 0x0003 && len >= 68) /* CAPSTYPE_ORDER: orderSupport na offsete 36 */
+		{
+			BYTE* sup = c + 36;
+			rsx_hex(hex, sizeof(hex), sup, 32);
+			WLog_INFO(RSX_TAG, "%s: order support %s (orderFlags 0x%04x)", dir, hex, (unsigned)(c[34] | (c[35] << 8)));
+			if (outgoing && ctx->order_patch)
+			{
+				BOOL empty = TRUE;
+				for (int i = 0; i < 32; i++)
+					if (sup[i])
+						empty = FALSE;
+				if (empty)
+				{
+					memcpy(sup, ctx->order_support_default, 32);
+					BYTE* os = (BYTE*)freerdp_settings_get_pointer_writable(ctx->common.context.settings, FreeRDP_OrderSupport);
+					if (os)
+						memcpy(os, ctx->order_support_default, 32);
+					rsx_hex(hex, sizeof(hex), sup, 32);
+					WLog_INFO(RSX_TAG, "confirm active: order support restored to client defaults %s", hex);
+				}
+			}
+		}
+		else if (type == 0x0018 || type == 0x0017) /* CAPSTYPE_WINDOW, CAPSTYPE_RAIL */
+		{
+			rsx_hex(hex, sizeof(hex), c + 4, (size_t)(len - 4));
+			WLog_INFO(RSX_TAG, "%s: %s caps %s", dir, type == 0x0018 ? "window list" : "remote programs", hex);
+		}
+		c += len;
+	}
+}
+
+static int rsx_write_pdu(rdpTransport* transport, wStream* s)
+{
+	rdpContext* context = transport_get_context(transport);
+	if (context)
+		rsx_inspect_caps(ctx_of(context), Stream_Buffer(s), Stream_GetPosition(s), TRUE);
+	return rsx_orig_io.WritePdu(transport, s);
+}
+
+static int rsx_read_pdu(rdpTransport* transport, wStream* s)
+{
+	const int rc = rsx_orig_io.ReadPdu(transport, s);
+	rdpContext* context = transport_get_context(transport);
+	if (rc > 0 && context)
+	{
+		size_t n = Stream_GetPosition(s);
+		if (n < 8)
+			n = Stream_Length(s);
+		rsx_inspect_caps(ctx_of(context), Stream_Buffer(s), n, FALSE);
+	}
+	return rc;
+}
+
 /* ---------------- Životný cyklus ---------------- */
 
 static BOOL rsx_pre_connect(freerdp* instance)
@@ -1016,6 +1137,24 @@ RSX_API int32_t RSX_CALL rsx_run(void* h, const rsx_params* p)
 		/* RedirectDrives NEzapíname: FreeRDP by pridal aj „*“ = všetky disky servera (C:, D:, ...). */
 		freerdp_settings_set_bool(s, FreeRDP_RedirectDrives, FALSE);
 		freerdp_client_add_device_channel(s, 3, params);
+	}
+
+	{
+		const BYTE* os = (const BYTE*)freerdp_settings_get_pointer(s, FreeRDP_OrderSupport);
+		if (os)
+			memcpy(ctx->order_support_default, os, 32);
+		const char* op = getenv("RSX_ORDER_PATCH");
+		ctx->order_patch = !(op && strcmp(op, "0") == 0);
+		const rdpTransportIo* io = freerdp_get_io_callbacks(context);
+		if (io && io->WritePdu && io->ReadPdu)
+		{
+			rsx_orig_io = *io;
+			rdpTransportIo mine = *io;
+			mine.WritePdu = rsx_write_pdu;
+			mine.ReadPdu = rsx_read_pdu;
+			if (!freerdp_set_io_callbacks(context, &mine))
+				WLog_WARN(RSX_TAG, "freerdp_set_io_callbacks failed");
+		}
 	}
 
 	if (!freerdp_connect(instance))
