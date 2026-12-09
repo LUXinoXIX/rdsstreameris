@@ -21,6 +21,21 @@ public sealed partial class NativeTunnelHandler(TunnelRegistry registry, DataPat
     public const int StatusSessionClosed = 0x020B;
     public const int StatusClientUnauthorized = 0x0301;
     public const int StatusClientForbidden = 0x0303;
+    public const int StatusSessionConflict = 0x0209;
+    public const int StatusSessionTimeout = 0x020A;
+
+    /// <summary>
+    /// Rozlíši bežné ukončenie relácie (kód ERRINFO zo servera) od chyby, aby prehliadač neukazoval „Spojenie zlyhalo“,
+    /// keď používateľ len zavrel aplikáciu. Vráti 0, ak ide o obyčajné odpojenie.
+    /// </summary>
+    internal static (int Code, string Message) ClassifyEnd(uint errInfo) => errInfo switch
+    {
+        0x00000002 or 0x0000000C => (StatusSessionClosed, "app-ended"),            // RPC_INITIATED_LOGOFF, LOGOFF_BY_USER
+        0x00000005 => (StatusSessionConflict, "taken-over"),                          // DISCONNECTED_BY_OTHERCONNECTION
+        0x00000003 or 0x00000004 => (StatusSessionTimeout, "idle"),                   // IDLE_TIMEOUT, LOGON_TIMEOUT
+        _ => (0, ""),
+    };
+
     private const int BlobChunk = 6144; // bajtov pred base64
     private const int MaxOutstandingSyncs = 3;
     private const int ScanIntervalMs = 200;
@@ -244,7 +259,12 @@ public sealed partial class NativeTunnelHandler(TunnelRegistry registry, DataPat
                                         ? StatusClientUnauthorized : StatusUpstreamUnavailable;
                                     await SendI("error", st.Message ?? "RDP spojenie zlyhalo", code.ToString());
                                 }
-                                else await SendI("disconnect");
+                                else
+                                {
+                                    var (endCode, endMsg) = ClassifyEnd(st.Code);
+                                    if (endCode != 0) await SendI("error", endMsg, endCode.ToString());
+                                    else await SendI("disconnect");
+                                }
                                 return;
                         }
                     }

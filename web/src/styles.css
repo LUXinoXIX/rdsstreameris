@@ -88,6 +88,8 @@ button.wide { width: 100%; justify-content: center; margin-top: 8px; }
 .session.fullscreen .session-bar { position: absolute; top: -30px; left: 0; right: 0; z-index: 10; transition: top .15s; opacity: .97; }
 .session.fullscreen .session-bar:hover { top: 0; }
 .session-title { font-weight: 600; }
+.session-status { color: var(--muted); font-size: 12px; }
+.session-bar button:disabled { opacity: .45; cursor: default; }
 .dot { width: 8px; height: 8px; border-radius: 50%; background: var(--muted); }
 .dot.connected { background: var(--ok); } .dot.error { background: var(--danger); } .dot.connecting { background: var(--warn); }
 .display { flex: 1; overflow: hidden; position: relative; display: flex; align-items: flex-start; justify-content: center; }

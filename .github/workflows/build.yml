@@ -246,35 +246,77 @@ jobs:
           Write-Host "Portál po teste ukončený: $($portal.HasExited) (kód $($portal.ExitCode))"
           exit $code
 
-      - name: Referenčný test s FreeRDP klientom (porovnanie okenných príkazov)
+      - name: Referenčný test s mstsc (dostane mstsc okenné príkazy servera?)
         if: always()
         continue-on-error: true
         shell: pwsh
         run: |
-          # referenčný FreeRDP klient (wfreerdp) z MSYS2 – zistí, či server posiela okenné príkazy (window orders)
-          & C:\msys64\usr\bin\pacman.exe -S --noconfirm --needed mingw-w64-ucrt-x86_64-freerdp 2>&1 | Select-Object -Last 3
-          $exe = Get-Item C:\msys64\ucrt64\bin\wfreerdp.exe -ErrorAction SilentlyContinue
-          if (-not $exe) { Write-Host 'Referenčný klient nie je k dispozícii'; exit 0 }
-          Write-Host "Klient: $($exe.FullName)"
           $sid = (qwinsta rsxtest 2>$null | Select-String 'rsxtest' | ForEach-Object { ($_.Line.Trim() -split '\s+') | Where-Object { $_ -match '^\d+$' } | Select-Object -First 1 }) | Select-Object -First 1
           if ($sid) { Write-Host "odhlasujem reláciu $sid"; logoff $sid; Start-Sleep 8 }
-          $env:PATH = "C:\msys64\ucrt64\bin;$env:PATH"
-          $env:WLOG_APPENDER = 'FILE'; $env:WLOG_LEVEL = 'DEBUG'
-          $env:WLOG_FILTER = 'com.freerdp.core.window:TRACE,com.freerdp.core.orders:TRACE,com.freerdp.channels.rail.client:TRACE'
-          $env:WLOG_FILEAPPENDER_OUTPUT_FILE_PATH = "$env:RUNNER_TEMP"; $env:WLOG_FILEAPPENDER_OUTPUT_FILE_NAME = 'ref.log'
-          # wfreerdp v režime RemoteApp vytvára okno so štýlom WS_CHILD – bez rodiča zlyhá (chyba 1406), preto mu dáme rodiča
-          Add-Type -Namespace W -Name U -MemberDefinition '[DllImport("user32.dll")] public static extern IntPtr GetDesktopWindow();'
-          $parent = [W.U]::GetDesktopWindow().ToInt64()
-          Write-Host "Rodičovské okno: $parent"
-          $p = Start-Process -FilePath $exe.FullName -PassThru -ArgumentList @('/v:127.0.0.1', "/u:$env:TEST_USER", "/p:$env:TEST_PASS", "/d:$env:COMPUTERNAME",
-            '/cert:ignore', '/app:program:C:\Windows\System32\notepad.exe', '/size:1280x766', "/parent-window:$parent")
-          Start-Sleep 60
-          Write-Host "Klient skončil: $($p.HasExited)"
-          if (-not $p.HasExited) { Stop-Process $p -Force }
-          Select-String -Path "$env:RUNNER_TEMP\ref.log" -Pattern '\]\[(com\.[a-z.]+)\]' -ErrorAction SilentlyContinue |
-            ForEach-Object { $_.Matches[0].Groups[1].Value } | Group-Object | Sort-Object Count -Descending | Format-Table Count, Name -AutoSize | Out-String | Write-Host
-          Select-String -Path "$env:RUNNER_TEMP\ref.log" -Pattern 'Window|ALTSEC|altsec|ERROR|rail|orders' -ErrorAction SilentlyContinue |
-            Where-Object { $_.Line -notmatch 'Windows::' } | Select-Object -First 150 | ForEach-Object { $_.Line }
+          # uložené heslo pre NTLM (localhost) a bez otázok na certifikát
+          $cd = 'HKLM:\SOFTWARE\Policies\Microsoft\Windows\CredentialsDelegation'
+          New-Item -Path "$cd\AllowSavedCredentialsWhenNTLMOnly" -Force | Out-Null
+          Set-ItemProperty $cd -Name AllowSavedCredentialsWhenNTLMOnly -Value 1 -Type DWord
+          Set-ItemProperty $cd -Name ConcatenateDefaults_AllowSavedNTLMOnly -Value 1 -Type DWord
+          Set-ItemProperty "$cd\AllowSavedCredentialsWhenNTLMOnly" -Name 1 -Value 'TERMSRV/*'
+          gpupdate /force | Out-Null
+          cmdkey /generic:TERMSRV/127.0.0.1 /user:"$env:COMPUTERNAME\$env:TEST_USER" /pass:"$env:TEST_PASS" | Out-Null
+          @"
+          full address:s:127.0.0.1
+          username:s:$env:COMPUTERNAME\$env:TEST_USER
+          remoteapplicationmode:i:1
+          remoteapplicationprogram:s:||RSX_Notepad
+          remoteapplicationname:s:Notepad
+          authentication level:i:0
+          prompt for credentials:i:0
+          promptcredentialonce:i:0
+          redirectclipboard:i:0
+          redirectprinters:i:0
+          drivestoredirect:s:
+          "@ -replace '(?m)^\s+', '' | Out-File "$env:RUNNER_TEMP\ref.rdp" -Encoding ascii
+          $p = Start-Process mstsc -ArgumentList "`"$env:RUNNER_TEMP\ref.rdp`"" -PassThru
+          Add-Type -AssemblyName UIAutomationClient, UIAutomationTypes, System.Windows.Forms, System.Drawing
+          Add-Type -Namespace W -Name U -MemberDefinition @'
+          public delegate bool EnumProc(System.IntPtr h, System.IntPtr l);
+          [System.Runtime.InteropServices.DllImport("user32.dll")] public static extern bool EnumWindows(EnumProc cb, System.IntPtr l);
+          [System.Runtime.InteropServices.DllImport("user32.dll")] public static extern uint GetWindowThreadProcessId(System.IntPtr h, out uint pid);
+          [System.Runtime.InteropServices.DllImport("user32.dll", CharSet=System.Runtime.InteropServices.CharSet.Unicode)] public static extern int GetWindowText(System.IntPtr h, System.Text.StringBuilder s, int n);
+          [System.Runtime.InteropServices.DllImport("user32.dll", CharSet=System.Runtime.InteropServices.CharSet.Unicode)] public static extern int GetClassName(System.IntPtr h, System.Text.StringBuilder s, int n);
+          [System.Runtime.InteropServices.DllImport("user32.dll")] public static extern bool IsWindowVisible(System.IntPtr h);
+          '@
+          function Show-Windows {
+            $ids = @(Get-Process mstsc -ErrorAction SilentlyContinue | ForEach-Object Id)
+            [W.U]::EnumWindows({ param($h, $l)
+              $pid2 = 0; [void][W.U]::GetWindowThreadProcessId($h, [ref]$pid2)
+              if ($ids -contains $pid2) {
+                $t = New-Object Text.StringBuilder 256; $c = New-Object Text.StringBuilder 256
+                [void][W.U]::GetWindowText($h, $t, 256); [void][W.U]::GetClassName($h, $c, 256)
+                Write-Host ("  okno pid={0} visible={1} class={2} title={3}" -f $pid2, [W.U]::IsWindowVisible($h), $c, $t)
+              }
+              $true }, [IntPtr]::Zero) | Out-Null
+          }
+          # potvrdiť prípadné dialógy (neznámy vydavateľ, certifikát)
+          for ($i = 0; $i -lt 30; $i++) {
+            Start-Sleep 2
+            $root = [Windows.Automation.AutomationElement]::RootElement
+            $cond = New-Object Windows.Automation.PropertyCondition([Windows.Automation.AutomationElement]::ControlTypeProperty, [Windows.Automation.ControlType]::Button)
+            foreach ($w in $root.FindAll([Windows.Automation.TreeScope]::Children, [Windows.Automation.Condition]::TrueCondition)) {
+              if ($w.Current.ProcessId -notin @(Get-Process mstsc -ErrorAction SilentlyContinue | ForEach-Object Id)) { continue }
+              foreach ($b in $w.FindAll([Windows.Automation.TreeScope]::Descendants, $cond)) {
+                if ($b.Current.Name -match '^(Connect|Yes|OK)$') {
+                  Write-Host "dialóg '$($w.Current.Name)': klikám '$($b.Current.Name)'"
+                  try { $b.GetCurrentPattern([Windows.Automation.InvokePattern]::Pattern).Invoke() } catch { }
+                }
+              }
+            }
+            if ($i % 5 -eq 4) { Write-Host "--- po $((($i + 1) * 2)) s:"; Show-Windows }
+          }
+          $bmp = New-Object Drawing.Bitmap 1280, 800
+          [Drawing.Graphics]::FromImage($bmp).CopyFromScreen(0, 0, 0, 0, $bmp.Size)
+          $ms = New-Object IO.MemoryStream; $bmp.Save($ms, [Drawing.Imaging.ImageFormat]::Jpeg)
+          Write-Host "===IMG mstsc-plocha $([Convert]::ToBase64String($ms.ToArray())) IMG==="
+          Stop-Process -Name mstsc -Force -ErrorAction SilentlyContinue
+          cmdkey /delete:TERMSRV/127.0.0.1 | Out-Null
 
       - name: Zozbierať logy
         if: always()

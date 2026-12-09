@@ -19,7 +19,16 @@ interface AppInfo {
   native: boolean;
 }
 
-type Phase = 'checking' | 'confirm' | 'connecting' | 'connected' | 'disconnected' | 'error';
+type Phase = 'checking' | 'confirm' | 'connecting' | 'reconnecting' | 'connected' | 'disconnected' | 'ended' | 'error';
+
+const PHASE_LABEL: Record<Phase, string> = {
+  checking: 'Načítavam', confirm: 'Čaká na potvrdenie', connecting: 'Pripájam', reconnecting: 'Obnovujem spojenie',
+  connected: 'Pripojené', disconnected: 'Odpojené', ended: 'Aplikácia ukončená', error: 'Chyba spojenia',
+};
+
+// Kódy, pri ktorých sa po prerušení už fungujúceho spojenia pokúsime automaticky pripojiť znova.
+const RETRYABLE = new Set([0x0200, 0x0202, 0x0203, 0x0207, 0x0208]);
+const MAX_AUTO_RETRIES = 3;
 
 const ERRORS: Record<number, string> = {
   0x0201: 'Server je preťažený. Skúste to o chvíľu.',
@@ -28,7 +37,7 @@ const ERRORS: Record<number, string> = {
   0x0205: 'Relácia sa používa inde.',
   0x0207: 'Streamovacie jadro portálu nie je dostupné. Kontaktujte správcu.',
   0x0208: 'Server aplikácií nie je dostupný.',
-  0x0209: 'Relácia bola prevzatá iným pripojením.',
+  0x0209: 'Aplikácia bola otvorená v inej karte alebo na inom zariadení. Pripojením ju presuniete sem.',
   0x020A: 'Relácia vypršala pre nečinnosť.',
   0x020B: 'Relácia bola ukončená na serveri.',
   0x0301: 'Server aplikácií odmietol prihlásenie. Skontrolujte heslo alebo oprávnenie na vzdialenú plochu.',
@@ -45,6 +54,7 @@ export default function AppSession() {
   const [app, setApp] = useState<AppInfo | null>(null);
   const [phase, setPhase] = useState<Phase>('checking');
   const [message, setMessage] = useState<string>('');
+  const [errCode, setErrCode] = useState<number>(0);
   const [otherClient, setOtherClient] = useState<string | null>(null);
   const [toast, setToast] = useState<string | null>(null);
   const [fullscreen, setFullscreen] = useState(false);
@@ -56,7 +66,15 @@ export default function AppSession() {
   const lastClipboard = useRef<string>('');
   const fileInput = useRef<HTMLInputElement>(null);
   const [attempt, setAttempt] = useState(0);
-  const start = () => { setMessage(''); setPhase('connecting'); setAttempt((a) => a + 1); };
+  const autoRetries = useRef(0);
+  const userDisconnect = useRef(false);
+  const start = () => {
+    userDisconnect.current = false;
+    setMessage('');
+    setPhase((p) => (p === 'reconnecting' ? p : 'connecting'));
+    setAttempt((a) => a + 1);
+  };
+  const manualStart = () => { autoRetries.current = 0; setPhase('connecting'); start(); };
 
   const showToast = (t: string) => { setToast(t); window.setTimeout(() => setToast(null), 6000); };
 
@@ -139,12 +157,23 @@ export default function AppSession() {
       if (clientRef.current !== client) return;
       if (s >= 2) tunnelOpen = true;
       if (s === 3) connectedOnce = true;
-      if (s === 3) { setPhase('connected'); fit(); syncClipboardToRemote(); }
-      if (s === 5) setPhase((p) => (p === 'error' ? p : 'disconnected'));
+      if (s === 3) { autoRetries.current = 0; setPhase('connected'); fit(); syncClipboardToRemote(); }
+      if (s === 5) setPhase((p) => (p === 'error' || p === 'ended' || p === 'reconnecting' ? p : 'disconnected'));
     };
     client.onerror = (status: { code: number; message?: string }) => {
       if (clientRef.current !== client) return;
+      // Aplikácia sa zavrela (server reláciu riadne ukončil) – nie je to chyba.
+      if (status.code === 0x020B) { setPhase('ended'); client.disconnect(); return; }
+      // Výpadok už fungujúceho spojenia: relácia na serveri beží ďalej, tak sa skúsime ticho pripojiť znova.
+      if (connectedOnce && RETRYABLE.has(status.code) && !userDisconnect.current && autoRetries.current < MAX_AUTO_RETRIES) {
+        autoRetries.current++;
+        setPhase('reconnecting');
+        client.disconnect();
+        window.setTimeout(() => { if (clientRef.current === client) start(); }, 1000 * autoRetries.current);
+        return;
+      }
       setPhase('error');
+      setErrCode(status.code);
       setMessage(ERRORS[status.code] ?? `Spojenie bolo prerušené (kód ${status.code}${status.message ? ': ' + status.message : ''}).`);
     };
 
@@ -280,25 +309,31 @@ export default function AppSession() {
   };
 
   const disconnect = () => {
+    userDisconnect.current = true;
     const c = clientRef.current;
     clientRef.current = null;
     c?.disconnect();
     setPhase('disconnected');
   };
 
-  const reconnect = start;
+  const reconnect = manualStart;
+  const closeTab = () => { window.close(); window.setTimeout(() => { location.href = '/'; }, 300); };
+  const live = phase === 'connected';
 
   return (
     <div className={'session' + (fullscreen ? ' fullscreen' : '')}>
       <div className="session-bar">
         {app && <AppIcon icon={app.icon} name={app.name} size={20} />}
         <span className="session-title">{app?.name ?? '…'}</span>
-        <span className={'dot ' + phase} title={phase} />
+        <span className={'dot ' + phase} />
+        <span className="session-status">{PHASE_LABEL[phase]}</span>
         <div className="spacer" />
-        {app?.upload && <button className="ghost small" onClick={() => fileInput.current?.click()} title="Nahrať súbor na disk Môj počítač – prenos">Nahrať súbor</button>}
-        <button className="ghost small" onClick={sendCad} title="Odoslať Ctrl+Alt+Del">Ctrl+Alt+Del</button>
-        <button className="ghost small" onClick={toggleFullscreen}>{fullscreen ? 'Ukončiť celú obrazovku' : 'Celá obrazovka'}</button>
-        <button className="ghost small" onClick={disconnect} title="Odpojiť (aplikácia na serveri beží ďalej)">Odpojiť</button>
+        {app?.upload && <button className="ghost small" disabled={!live} onClick={() => fileInput.current?.click()} title="Nahrať súbor na disk Môj počítač – prenos">Nahrať súbor</button>}
+        <button className="ghost small" disabled={!live} onClick={sendCad} title="Odoslať Ctrl+Alt+Del (napr. zmena hesla, správca úloh)">Ctrl+Alt+Del</button>
+        <button className="ghost small" onClick={toggleFullscreen} title="Celá obrazovka (zachytí aj klávesy ako Alt+Tab)">{fullscreen ? 'Ukončiť celú obrazovku' : 'Celá obrazovka'}</button>
+        {live || phase === 'connecting' || phase === 'reconnecting'
+          ? <button className="ghost small" onClick={disconnect} title="Odpojiť (aplikácia na serveri beží ďalej)">Odpojiť</button>
+          : phase !== 'checking' && phase !== 'confirm' && <button className="ghost small" onClick={reconnect} title="Pripojiť znova">Pripojiť</button>}
         <input ref={fileInput} type="file" multiple hidden onChange={(e) => e.target.files && uploadFiles(e.target.files)} />
       </div>
       <div
@@ -313,12 +348,23 @@ export default function AppSession() {
           <div className="overlay-card">
             {phase === 'checking' && <p>Načítavam…</p>}
             {phase === 'connecting' && <><div className="spinner" /><p>Pripájam {app?.name}…</p></>}
+            {phase === 'reconnecting' && <><div className="spinner" /><p>Spojenie sa prerušilo, obnovujem ho…</p></>}
+            {phase === 'ended' && (
+              <>
+                <h3>Aplikácia bola ukončená</h3>
+                <p>{app?.name ?? 'Aplikácia'} sa zavrela. Môžete ju spustiť znova alebo zavrieť túto kartu.</p>
+                <div className="row">
+                  <button className="primary" onClick={reconnect}>Spustiť znova</button>
+                  <button onClick={closeTab}>Zavrieť kartu</button>
+                </div>
+              </>
+            )}
             {phase === 'confirm' && (
               <>
                 <h3>Máte otvorenú reláciu v inom klientovi</h3>
                 <p>Relácia je aktívna na zariadení <b>{otherClient}</b>. Pripojením ju prevezmete a aplikácie z druhého zariadenia sa presunú sem.</p>
                 <div className="row">
-                  <button className="primary" onClick={start}>Pripojiť a prevziať</button>
+                  <button className="primary" onClick={manualStart}>Pripojiť a prevziať</button>
                   <button onClick={() => window.close()}>Zrušiť</button>
                 </div>
               </>
@@ -329,16 +375,16 @@ export default function AppSession() {
                 <p>Aplikácia na serveri môže bežať ďalej. Po opätovnom pripojení budete pokračovať tam, kde ste skončili.</p>
                 <div className="row">
                   <button className="primary" onClick={reconnect}>Pripojiť znova</button>
-                  <button onClick={() => window.close()}>Zavrieť okno</button>
+                  <button onClick={closeTab}>Zavrieť kartu</button>
                 </div>
               </>
             )}
             {phase === 'error' && (
               <>
-                <h3>Spojenie zlyhalo</h3>
+                <h3>{errCode === 0x0209 ? 'Aplikácia je otvorená inde' : errCode === 0x020A ? 'Relácia vypršala' : 'Spojenie zlyhalo'}</h3>
                 <p>{message}</p>
                 <div className="row">
-                  {app && <button className="primary" onClick={reconnect}>Skúsiť znova</button>}
+                  {app && <button className="primary" onClick={reconnect}>{errCode === 0x0209 ? 'Pripojiť sem' : 'Skúsiť znova'}</button>}
                   <button onClick={() => (location.href = '/')}>Späť na portál</button>
                 </div>
               </>
