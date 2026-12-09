@@ -260,6 +260,12 @@ jobs:
           Set-ItemProperty $cd -Name ConcatenateDefaults_AllowSavedNTLMOnly -Value 1 -Type DWord
           Set-ItemProperty "$cd\AllowSavedCredentialsWhenNTLMOnly" -Name 1 -Value 'TERMSRV/*'
           gpupdate /force | Out-Null
+          # nové varovanie pri otváraní .rdp súborov (2025) – súhlas vopred
+          New-Item 'HKCU:\Software\Microsoft\Terminal Server Client' -Force | Out-Null
+          Set-ItemProperty 'HKCU:\Software\Microsoft\Terminal Server Client' -Name RdpLaunchConsentAccepted -Value 1 -Type DWord
+          $tsc = 'HKLM:\SOFTWARE\Policies\Microsoft\Windows NT\Terminal Services\Client'
+          New-Item $tsc -Force | Out-Null
+          Set-ItemProperty $tsc -Name RedirectionWarningDialogVersion -Value 1 -Type DWord
           cmdkey /generic:TERMSRV/127.0.0.1 /user:"$env:COMPUTERNAME\$env:TEST_USER" /pass:"$env:TEST_PASS" | Out-Null
           @"
           full address:s:127.0.0.1
@@ -302,6 +308,10 @@ jobs:
             $cond = New-Object Windows.Automation.PropertyCondition([Windows.Automation.AutomationElement]::ControlTypeProperty, [Windows.Automation.ControlType]::Button)
             foreach ($w in $root.FindAll([Windows.Automation.TreeScope]::Children, [Windows.Automation.Condition]::TrueCondition)) {
               if ($w.Current.ProcessId -notin @(Get-Process mstsc -ErrorAction SilentlyContinue | ForEach-Object Id)) { continue }
+              $cb = New-Object Windows.Automation.PropertyCondition([Windows.Automation.AutomationElement]::ControlTypeProperty, [Windows.Automation.ControlType]::CheckBox)
+              foreach ($c in $w.FindAll([Windows.Automation.TreeScope]::Descendants, $cb)) {
+                try { $tp = $c.GetCurrentPattern([Windows.Automation.TogglePattern]::Pattern); if ($tp.Current.ToggleState -ne 'On') { Write-Host "zaškrtávam '$($c.Current.Name)'"; $tp.Toggle() } } catch { }
+              }
               foreach ($b in $w.FindAll([Windows.Automation.TreeScope]::Descendants, $cond)) {
                 if ($b.Current.Name -match '^(Connect|Yes|OK)$') {
                   Write-Host "dialóg '$($w.Current.Name)': klikám '$($b.Current.Name)'"

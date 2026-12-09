@@ -49,8 +49,7 @@ try {
   await page.waitForTimeout(3000);
   await shot(page, '02-po-pisani');
 
-  // podiel nečiernych pixelov na plátne – hrubá kontrola, či sa okno vykreslilo
-  const stats = await page.evaluate(() => {
+  const statsNow = async () => page.evaluate(() => {
     const cs = [...document.querySelectorAll('canvas')];
     let total = 0, lit = 0;
     for (const c of cs) {
@@ -59,9 +58,56 @@ try {
       if (!d) continue;
       for (let i = 0; i < d.length; i += 16) { total++; if (d[i] + d[i + 1] + d[i + 2] > 30) lit++; }
     }
-    return { canvases: cs.length, total, lit };
+    return `${(100 * lit / Math.max(1, total)).toFixed(1)} % nečiernych`;
   });
-  note(`plátno: ${JSON.stringify(stats)}, nečierne ${(100 * stats.lit / Math.max(1, stats.total)).toFixed(1)} %`);
+  const state = async (p = page) => {
+    const st = await p.locator('.session-status').innerText().catch(() => '?');
+    const ov = await p.locator('.overlay').count() ? (await p.locator('.overlay').innerText()).replace(/\s+/g, ' ') : 'žiadny';
+    return `stav: ${st}, overlay: ${ov}`;
+  };
+  const step = async (name, fn, wait = 3000) => {
+    note(`--- krok ${name}`);
+    try { await fn(); } catch (e) { note(`krok ${name} zlyhal: ${e?.message ?? e}`); }
+    await page.waitForTimeout(wait);
+    await shot(page, name);
+    note(`${name}: ${await state()}, plátno ${await statsNow()}`);
+  };
+  note(`plátno po písaní: ${await statsNow()}`);
+
+  // zmena veľkosti okna prehliadača (zmenší a zväčší plochu relácie)
+  await step('03-mensie-okno', () => page.setViewportSize({ width: 1000, height: 650 }), 5000);
+  await step('04-vacsie-okno', () => page.setViewportSize({ width: 1280, height: 800 }), 5000);
+  // dialóg aplikácie (Otvoriť súbor) a jeho zatvorenie
+  await step('05-dialog-otvorit', () => page.keyboard.press('Control+o'), 5000);
+  await step('06-dialog-zavrety', () => page.keyboard.press('Escape'), 3000);
+  // maximalizácia a obnovenie cez systémové menu okna (Alt+Medzerník)
+  await step('07-maximalizovane', async () => { await page.keyboard.press('Alt+Space'); await page.waitForTimeout(700); await page.keyboard.press('x'); }, 4000);
+  await step('08-obnovene', async () => { await page.keyboard.press('Alt+Space'); await page.waitForTimeout(700); await page.keyboard.press('r'); }, 4000);
+  // minimalizácia – okno má zostať dostupné (nesmie zmiznúť bez možnosti obnovenia)
+  await step('09-minimalizovane', async () => { await page.keyboard.press('Alt+Space'); await page.waitForTimeout(700); await page.keyboard.press('n'); }, 5000);
+  const restore = page.locator('button', { hasText: 'Obnoviť' });
+  if (await restore.count()) await step('10-po-obnoveni', () => restore.first().click(), 4000);
+  else note('tlačidlo Obnoviť po minimalizácii nie je');
+
+  // druhá karta s tou istou aplikáciou – prvá karta nesmie spadnúť
+  const page2 = await page.context().newPage();
+  await page2.goto(`${base}/app/notepad`);
+  await page2.waitForTimeout(25000);
+  await shot(page2, '11-druha-karta');
+  note(`druhá karta: ${await state(page2)}`);
+  await shot(page, '12-prva-karta-po-druhej');
+  note(`prvá karta po otvorení druhej: ${await state()}`);
+  await page2.close();
+
+  // zatvorenie aplikácie (Alt+F4, neuložiť) – očakávame „Aplikácia bola ukončená“, nie chybu
+  await page.bringToFront();
+  await page.mouse.click(640, 420);
+  await step('13-zatvaranie', () => page.keyboard.press('Alt+F4'), 3000);
+  await step('14-neulozit', () => page.keyboard.press('n'), 15000);
+  await page.waitForTimeout(15000);
+  await shot(page, '15-po-zatvoreni');
+  const ended = await page.locator('.overlay', { hasText: 'Aplikácia bola ukončená' }).count();
+  note(`po zatvorení aplikácie: ${await state()} => ${ended ? 'OK – čisté ukončenie' : 'CHYBA – neukázalo sa čisté ukončenie'}`);
   ok = true;
 } catch (e) {
   note(`CHYBA: ${e?.stack ?? e}`);
