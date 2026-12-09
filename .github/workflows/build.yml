@@ -85,9 +85,13 @@ jobs:
           Copy-Item native/build/Release/rsxrdp.dll out/portal/
           Copy-Item "$env:VCPKG_INSTALLATION_ROOT\installed\x64-windows\bin\*.dll" out/portal/
           # OpenSSL legacy provider (RC4/MD4) – bez neho zlyhá RDS licencovanie a NTLM
-          $legacy = Get-ChildItem "$env:VCPKG_INSTALLATION_ROOT\installed\x64-windows" -Recurse -Filter legacy.dll |
-            Where-Object { $_.FullName -notmatch '\\debug\\' -and $_.FullName -match 'ossl-modules' } | Select-Object -First 1
-          if (-not $legacy) { Write-Error 'OpenSSL legacy.dll (ossl-modules) sa nenašiel'; exit 1 }
+          $legacy = Get-ChildItem "$env:VCPKG_INSTALLATION_ROOT\installed\x64-windows" -Recurse -Filter legacy.dll -ErrorAction SilentlyContinue |
+            Where-Object { $_.FullName -notmatch '\\debug\\' } | Select-Object -First 1
+          if (-not $legacy) {
+            Write-Host '--- súbory balíka openssl ---'
+            Get-Content (Get-ChildItem "$env:VCPKG_INSTALLATION_ROOT\installed\vcpkg\info\openssl_*_x64-windows.list").FullName | Select-String -Pattern 'dll|module' | Write-Host
+            Write-Error 'OpenSSL legacy.dll sa nenašiel'; exit 1
+          }
           New-Item -ItemType Directory -Force out/portal/ossl-modules | Out-Null
           Copy-Item $legacy.FullName out/portal/ossl-modules/
           Write-Host "OpenSSL legacy provider: $($legacy.FullName)"
