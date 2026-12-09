@@ -41,6 +41,9 @@
 #include <freerdp/error.h>
 #include <freerdp/event.h>
 #include <freerdp/version.h>
+#include <freerdp/gdi/gfx.h>
+#include <freerdp/client/rdpgfx.h>
+#include <freerdp/codec/color.h>
 
 #define CF_UNICODETEXT_ID 13
 
@@ -74,6 +77,19 @@ typedef struct
 	volatile LONG refresh_pending;
 	UINT64 refresh_at;
 	BOOL work_area_pending;
+	/* HiDef RemoteApp: server posiela každé okno ako samostatnú RDPGFX plochu; skladáme ich do framebuffra
+	 * podľa polohy okien z window orders. */
+	RdpgfxClientContext* gfx;
+	CRITICAL_SECTION win_lock;
+	struct rsxWindow
+	{
+		UINT64 id;
+		INT32 x, y;
+		UINT32 w, h;
+		BOOL visible;
+		BOOL used;
+	} windows[64];
+	volatile LONG recompose_pending;
 } rsxContext;
 
 #define RSX_RAIL_MAX_RETRIES 6
@@ -291,6 +307,155 @@ static UINT rsx_rail_exec_result(RailClientContext* rail, const RAIL_EXEC_RESULT
 
 /* ---------------- Okná RemoteApp (window orders) ---------------- */
 
+static struct rsxWindow* rsx_find_window(rsxContext* ctx, UINT64 id, BOOL create)
+{
+	struct rsxWindow* free_slot = NULL;
+	for (size_t i = 0; i < ARRAYSIZE(ctx->windows); i++)
+	{
+		if (ctx->windows[i].used && ctx->windows[i].id == id)
+			return &ctx->windows[i];
+		if (!ctx->windows[i].used && !free_slot)
+			free_slot = &ctx->windows[i];
+	}
+	if (create && free_slot)
+	{
+		memset(free_slot, 0, sizeof(*free_slot));
+		free_slot->used = TRUE;
+		free_slot->id = id;
+		free_slot->visible = TRUE;
+		return free_slot;
+	}
+	return NULL;
+}
+
+/* Skopíruje časti plochy okna do framebuffra (volá sa pod gfx->mux). Vracia zasiahnutý obdĺžnik. */
+static BOOL rsx_blit_window_surface(rsxContext* ctx, gdiGfxSurface* surface, BOOL whole, RECTANGLE_16* out)
+{
+	rdpGdi* gdi = ctx->common.context.gdi;
+	if (!gdi || !surface || !surface->data)
+		return FALSE;
+	EnterCriticalSection(&ctx->win_lock);
+	struct rsxWindow* win = rsx_find_window(ctx, surface->windowId, FALSE);
+	struct rsxWindow wcopy = { 0 };
+	if (win)
+		wcopy = *win;
+	LeaveCriticalSection(&ctx->win_lock);
+	if (!win || !wcopy.visible)
+		return FALSE;
+
+	const UINT32 sw = MIN(surface->mappedWidth ? surface->mappedWidth : surface->width, surface->width);
+	const UINT32 sh = MIN(surface->mappedHeight ? surface->mappedHeight : surface->height, surface->height);
+	RECTANGLE_16 full = { 0, 0, (UINT16)MIN(sw, UINT16_MAX), (UINT16)MIN(sh, UINT16_MAX) };
+	const RECTANGLE_16* rects = &full;
+	UINT32 n = 1;
+	if (!whole)
+	{
+		region16_intersect_rect(&surface->invalidRegion, &surface->invalidRegion, &full);
+		rects = region16_rects(&surface->invalidRegion, &n);
+		if (!rects || n == 0)
+			return FALSE;
+	}
+
+	INT32 minx = INT32_MAX, miny = INT32_MAX, maxx = INT32_MIN, maxy = INT32_MIN;
+	EnterCriticalSection(&ctx->fb_lock);
+	for (UINT32 i = 0; i < n; i++)
+	{
+		INT32 sx = rects[i].left, sy = rects[i].top;
+		INT32 dx = wcopy.x + sx, dy = wcopy.y + sy;
+		INT32 cw = rects[i].right - rects[i].left, ch = rects[i].bottom - rects[i].top;
+		if (dx < 0) { sx -= dx; cw += dx; dx = 0; }
+		if (dy < 0) { sy -= dy; ch += dy; dy = 0; }
+		if (dx + cw > (INT32)gdi->width) cw = (INT32)gdi->width - dx;
+		if (dy + ch > (INT32)gdi->height) ch = (INT32)gdi->height - dy;
+		if (cw <= 0 || ch <= 0)
+			continue;
+		freerdp_image_copy_no_overlap(gdi->primary_buffer, gdi->dstFormat, gdi->stride, (UINT32)dx, (UINT32)dy,
+		                              (UINT32)cw, (UINT32)ch, surface->data, surface->format, surface->scanline,
+		                              (UINT32)sx, (UINT32)sy, NULL, FREERDP_FLIP_NONE);
+		minx = MIN(minx, dx);
+		miny = MIN(miny, dy);
+		maxx = MAX(maxx, dx + cw);
+		maxy = MAX(maxy, dy + ch);
+	}
+	LeaveCriticalSection(&ctx->fb_lock);
+	if (!whole)
+		region16_clear(&surface->invalidRegion);
+	if (minx >= maxx || miny >= maxy)
+		return FALSE;
+	out->left = (UINT16)minx;
+	out->top = (UINT16)miny;
+	out->right = (UINT16)maxx;
+	out->bottom = (UINT16)maxy;
+	return TRUE;
+}
+
+static UINT rsx_gfx_update_window(RdpgfxClientContext* gfx, gdiGfxSurface* surface)
+{
+	rdpGdi* gdi = (rdpGdi*)gfx->custom;
+	rsxContext* ctx = ctx_of(gdi->context);
+	RECTANGLE_16 r;
+	if (rsx_blit_window_surface(ctx, surface, FALSE, &r) && ctx->cb.on_paint)
+		ctx->cb.on_paint(ctx->user, r.left, r.top, r.right - r.left, r.bottom - r.top);
+	return CHANNEL_RC_OK;
+}
+
+static UINT rsx_gfx_map_window(RdpgfxClientContext* gfx, UINT16 surfaceId, UINT64 windowId)
+{
+	rdpGdi* gdi = (rdpGdi*)gfx->custom;
+	rsxContext* ctx = ctx_of(gdi->context);
+	WLog_INFO(RSX_TAG, "GFX surface %" PRIu16 " -> window 0x%08" PRIx64, surfaceId, windowId);
+	InterlockedExchange(&ctx->recompose_pending, 1);
+	return CHANNEL_RC_OK;
+}
+
+static UINT rsx_gfx_unmap_window(RdpgfxClientContext* gfx, UINT64 windowId)
+{
+	rdpGdi* gdi = (rdpGdi*)gfx->custom;
+	rsxContext* ctx = ctx_of(gdi->context);
+	WLog_INFO(RSX_TAG, "GFX window 0x%08" PRIx64 " unmapped", windowId);
+	InterlockedExchange(&ctx->recompose_pending, 1);
+	return CHANNEL_RC_OK;
+}
+
+/* Vyčistí obraz a znova nakreslí všetky okná (po presune, skrytí alebo zatvorení okna). */
+static void rsx_recompose(rsxContext* ctx)
+{
+	rdpGdi* gdi = ctx->common.context.gdi;
+	RdpgfxClientContext* gfx = ctx->gfx;
+	if (!gdi || !gfx || !gfx->GetSurfaceIds || !gfx->GetSurfaceData)
+		return;
+	UINT16* ids = NULL;
+	UINT16 count = 0;
+	EnterCriticalSection(&gfx->mux);
+	if (gfx->GetSurfaceIds(gfx, &ids, &count) == CHANNEL_RC_OK)
+	{
+		BOOL any_window = FALSE;
+		for (UINT16 i = 0; i < count; i++)
+		{
+			gdiGfxSurface* sf = (gdiGfxSurface*)gfx->GetSurfaceData(gfx, ids[i]);
+			if (sf && sf->windowMapped)
+				any_window = TRUE;
+		}
+		if (any_window)
+		{
+			EnterCriticalSection(&ctx->fb_lock);
+			memset(gdi->primary_buffer, 0, (size_t)gdi->stride * gdi->height);
+			LeaveCriticalSection(&ctx->fb_lock);
+			for (UINT16 i = 0; i < count; i++)
+			{
+				gdiGfxSurface* sf = (gdiGfxSurface*)gfx->GetSurfaceData(gfx, ids[i]);
+				RECTANGLE_16 r;
+				if (sf && sf->windowMapped)
+					rsx_blit_window_surface(ctx, sf, TRUE, &r);
+			}
+		}
+		if (any_window && ctx->cb.on_paint)
+			ctx->cb.on_paint(ctx->user, 0, 0, (int32_t)gdi->width, (int32_t)gdi->height);
+	}
+	LeaveCriticalSection(&gfx->mux);
+	free(ids);
+}
+
 static void rsx_log_window(const char* what, const WINDOW_ORDER_INFO* oi, const WINDOW_STATE_ORDER* ws)
 {
 	if (!ws)
@@ -309,6 +474,27 @@ static void rsx_window_changed(rdpContext* context, const WINDOW_ORDER_INFO* oi,
 {
 	rsxContext* ctx = ctx_of(context);
 	UINT32 f = oi->fieldFlags;
+	EnterCriticalSection(&ctx->win_lock);
+	struct rsxWindow* w = rsx_find_window(ctx, oi->windowId, TRUE);
+	if (w)
+	{
+		if (f & WINDOW_ORDER_FIELD_WND_OFFSET)
+		{
+			w->x = ws->windowOffsetX;
+			w->y = ws->windowOffsetY;
+		}
+		if (f & WINDOW_ORDER_FIELD_WND_SIZE)
+		{
+			w->w = ws->windowWidth;
+			w->h = ws->windowHeight;
+		}
+		if (f & WINDOW_ORDER_FIELD_SHOW)
+			w->visible = (ws->showState != 0 && ws->showState != 2); /* SW_HIDE, SW_SHOWMINIMIZED */
+	}
+	LeaveCriticalSection(&ctx->win_lock);
+	if (f & (WINDOW_ORDER_FIELD_SHOW | WINDOW_ORDER_FIELD_WND_OFFSET | WINDOW_ORDER_FIELD_WND_SIZE |
+	         WINDOW_ORDER_STATE_NEW))
+		InterlockedExchange(&ctx->recompose_pending, 1);
 	/* minimalizované okno by v prehliadači nebolo vidieť – obnovíme ho */
 	if ((f & WINDOW_ORDER_FIELD_SHOW) && ws->showState == 2 /* SW_SHOWMINIMIZED */ && ctx->rail &&
 	    ctx->rail->ClientSystemCommand)
@@ -341,8 +527,15 @@ static BOOL rsx_window_update(rdpContext* context, const WINDOW_ORDER_INFO* oi, 
 
 static BOOL rsx_window_delete(rdpContext* context, const WINDOW_ORDER_INFO* oi)
 {
+	rsxContext* ctx = ctx_of(context);
 	rsx_log_window("delete", oi, NULL);
-	rsx_schedule_refresh(ctx_of(context), 250);
+	EnterCriticalSection(&ctx->win_lock);
+	struct rsxWindow* w = rsx_find_window(ctx, oi->windowId, FALSE);
+	if (w)
+		w->used = FALSE;
+	LeaveCriticalSection(&ctx->win_lock);
+	InterlockedExchange(&ctx->recompose_pending, 1);
+	rsx_schedule_refresh(ctx, 250);
 	return TRUE;
 }
 
@@ -488,6 +681,19 @@ static void rsx_on_channel_connected(void* context, const ChannelConnectedEventA
 	{
 		ctx->disp = (DispClientContext*)e->pInterface;
 	}
+	else if (strcmp(e->name, RDPGFX_DVC_CHANNEL_NAME) == 0)
+	{
+		RdpgfxClientContext* gfx = (RdpgfxClientContext*)e->pInterface;
+		if (gdi_graphics_pipeline_init(ctx->common.context.gdi, gfx))
+		{
+			gfx->UpdateWindowFromSurface = rsx_gfx_update_window;
+			gfx->MapWindowForSurface = rsx_gfx_map_window;
+			gfx->UnmapWindowForSurface = rsx_gfx_unmap_window;
+			ctx->gfx = gfx;
+		}
+		else
+			WLog_ERR(RSX_TAG, "gdi_graphics_pipeline_init failed");
+	}
 	else
 	{
 		freerdp_client_OnChannelConnectedEventHandler(context, e);
@@ -503,6 +709,11 @@ static void rsx_on_channel_disconnected(void* context, const ChannelDisconnected
 		ctx->cliprdr = NULL;
 	else if (strcmp(e->name, DISP_DVC_CHANNEL_NAME) == 0)
 		ctx->disp = NULL;
+	else if (strcmp(e->name, RDPGFX_DVC_CHANNEL_NAME) == 0)
+	{
+		ctx->gfx = NULL;
+		gdi_graphics_pipeline_uninit(ctx->common.context.gdi, (RdpgfxClientContext*)e->pInterface);
+	}
 	else
 		freerdp_client_OnChannelDisconnectedEventHandler(context, e);
 }
@@ -627,6 +838,7 @@ static BOOL rsx_client_new(freerdp* instance, rdpContext* context)
 	InitializeCriticalSection(&ctx->fb_lock);
 	InitializeCriticalSection(&ctx->input_lock);
 	InitializeCriticalSection(&ctx->clip_lock);
+	InitializeCriticalSection(&ctx->win_lock);
 	ctx->stop_event = CreateEvent(NULL, TRUE, FALSE, NULL);
 	return ctx->stop_event != NULL;
 }
@@ -640,6 +852,7 @@ static void rsx_client_free(freerdp* instance, rdpContext* context)
 	DeleteCriticalSection(&ctx->fb_lock);
 	DeleteCriticalSection(&ctx->input_lock);
 	DeleteCriticalSection(&ctx->clip_lock);
+	DeleteCriticalSection(&ctx->win_lock);
 	free(ctx->local_clip);
 }
 
@@ -688,7 +901,13 @@ RSX_API int32_t RSX_CALL rsx_run(void* h, const rsx_params* p)
 	freerdp_settings_set_bool(s, FreeRDP_SoftwareGdi, TRUE);
 	freerdp_settings_set_bool(s, FreeRDP_SupportDisplayControl, TRUE);
 	freerdp_settings_set_bool(s, FreeRDP_DynamicResolutionUpdate, TRUE);
-	freerdp_settings_set_bool(s, FreeRDP_SupportGraphicsPipeline, FALSE);
+	/* Grafický kanál RDPGFX (bez H.264 – dekódujeme softvérovo: RemoteFX progressive, planar, ClearCodec). */
+	freerdp_settings_set_bool(s, FreeRDP_SupportGraphicsPipeline, TRUE);
+	freerdp_settings_set_bool(s, FreeRDP_GfxH264, FALSE);
+	freerdp_settings_set_bool(s, FreeRDP_GfxAVC444, FALSE);
+	freerdp_settings_set_bool(s, FreeRDP_GfxAVC444v2, FALSE);
+	freerdp_settings_set_bool(s, FreeRDP_GfxProgressive, TRUE);
+	freerdp_settings_set_bool(s, FreeRDP_GfxProgressiveV2, TRUE);
 	freerdp_settings_set_bool(s, FreeRDP_RedirectClipboard, TRUE);
 	freerdp_settings_set_bool(s, FreeRDP_AllowFontSmoothing, TRUE);
 	freerdp_settings_set_bool(s, FreeRDP_DisableWallpaper, TRUE);
@@ -708,8 +927,8 @@ RSX_API int32_t RSX_CALL rsx_run(void* h, const rsx_params* p)
 	{
 		freerdp_settings_set_bool(s, FreeRDP_RemoteApplicationMode, TRUE);
 		freerdp_settings_set_bool(s, FreeRDP_RemoteAppLanguageBarSupported, TRUE);
-		/* HiDef RemoteApp vyžaduje grafický kanál RDPGFX, ktorý nepoužívame – inak server spojenie po prihlásení zavrie. */
-		freerdp_settings_set_bool(s, FreeRDP_HiDefRemoteApp, FALSE);
+		/* HiDef RemoteApp (ako mstsc): okná prichádzajú cez RDPGFX a skladáme ich podľa window orders. */
+		freerdp_settings_set_bool(s, FreeRDP_HiDefRemoteApp, TRUE);
 		set_str(s, FreeRDP_RemoteApplicationProgram, p->remote_app);
 		set_str(s, FreeRDP_RemoteApplicationName, p->remote_app);
 		if (p->remote_app_args && *p->remote_app_args)
@@ -764,6 +983,11 @@ RSX_API int32_t RSX_CALL rsx_run(void* h, const rsx_params* p)
 		{
 			ctx->work_area_pending = FALSE;
 			rsx_send_work_area(ctx);
+		}
+		if (ctx->recompose_pending)
+		{
+			InterlockedExchange(&ctx->recompose_pending, 0);
+			rsx_recompose(ctx);
 		}
 		if (ctx->refresh_pending && GetTickCount64() >= ctx->refresh_at)
 		{
