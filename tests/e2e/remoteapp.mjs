@@ -57,14 +57,17 @@ try {
   await page.keyboard.type('Ahoj z automatickeho testu 123');
   await page.keyboard.press('Enter');
   await page.keyboard.type('Druhy riadok');
-  // slovenská diakritika ako samostatné stlačenia kláves (keyboard.type by ju vložil bez klávesových udalostí)
+  // slovenská diakritika (keyboard.type by ju vložil bez klávesových udalostí)
   await page.keyboard.press('Enter');
-  // Playwright tieto klávesy nepozná – pošleme udalosti ako slovenská klávesnica (keydown/keypress/keyup s key = znak)
-  for (const ch of 'ľščťžýáíéúäôň ĽŠČ') {
-    await page.evaluate((c) => {
-      for (const type of ['keydown', 'keypress', 'keyup'])
-        document.dispatchEvent(new KeyboardEvent(type, { key: c, charCode: type === 'keypress' ? c.codePointAt(0) : 0, bubbles: true, cancelable: true }));
-    }, ch);
+  // Playwright tieto klávesy nepozná – pošleme skutočné (trusted) udalosti ako slovenská klávesnica cez CDP
+  const cdp = await page.context().newCDPSession(page);
+  const sk = { 'ľ': ['Digit2', 50], 'š': ['Digit3', 51], 'č': ['Digit4', 52], 'ť': ['Digit5', 53], 'ž': ['Digit6', 54],
+    'ý': ['Digit7', 55], 'á': ['Digit8', 56], 'í': ['Digit9', 57], 'é': ['Digit0', 48], 'ú': ['BracketLeft', 219],
+    'ä': ['BracketRight', 221], 'ô': ['Semicolon', 186], 'ň': ['Backslash', 220] };
+  for (const ch of 'ľščťžýáíéúäôň') {
+    const [code, vk] = sk[ch];
+    await cdp.send('Input.dispatchKeyEvent', { type: 'keyDown', key: ch, code, windowsVirtualKeyCode: vk, text: ch, unmodifiedText: ch });
+    await cdp.send('Input.dispatchKeyEvent', { type: 'keyUp', key: ch, code, windowsVirtualKeyCode: vk });
     await page.waitForTimeout(40);
   }
   await page.waitForTimeout(3000);
