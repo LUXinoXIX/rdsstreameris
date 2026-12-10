@@ -122,7 +122,8 @@ public sealed partial class NativeTunnelHandler(TunnelRegistry registry, DataPat
         // meranie výkonu obrazu (zapisuje sa do logu pri odpojení)
         long frames = 0, encodeTicks = 0, encodeMaxTicks = 0, rttCount = 0, rttTotal = 0, rttMax = 0;
         long secAt = Environment.TickCount64, secPaints = session.Paints, secFrames = 0, maxPaintsPerSec = 0, maxFramesPerSec = 0;
-        long copiesSent = 0;
+        long copiesSent = 0, scrollsDetected = 0;
+        var shadow = new FrameShadow(); // čo má prehliadač na obrazovke (rozpoznanie posunu)
         double rttEma = -1;
         long lastInputAt = 0, inCount = 0, inTotal = 0, inMax = 0; // vstup (klik, kláves, koliesko) → odoslaný snímok
         // Diagnostika (len pri premennej RSX_FB_DUMP_DIR): každých 10 s uloží celý framebuffer ako PNG.
@@ -345,6 +346,7 @@ public sealed partial class NativeTunnelHandler(TunnelRegistry registry, DataPat
                             await SendI("copy", "0", c.Src.X.ToString(), c.Src.Y.ToString(), c.Src.W.ToString(), c.Src.H.ToString(),
                                 "12", "0", c.Dx.ToString(), c.Dy.ToString());
                             encoder.NoteCopy(c);
+                            shadow.Copy(c);
                             copiesSent++;
                         }
                         if (copies.Count > 0 && dirty.Count == 0 && refine.Count == 0)
@@ -356,17 +358,30 @@ public sealed partial class NativeTunnelHandler(TunnelRegistry registry, DataPat
                         if (dirty.Count > 0 || refine.Count > 0)
                         {
                             long t0 = System.Diagnostics.Stopwatch.GetTimestamp();
-                            var captured = session.Capture(dirty, out _, out _);
+                            var captured = session.Capture(dirty, out int fbW, out int fbH);
+                            shadow.EnsureSize(fbW, fbH);
                             int lossyFrom = captured.Count;
                             if (refine.Count > 0) captured.AddRange(session.Capture(refine, out _, out _));
                             for (int ci = 0; ci < captured.Count; ci++)
                             {
                                 var (rect, data, stride) = captured[ci];
-                                var (mime, img) = encoder.Encode(rect, data, stride, forceLossless: ci >= lossyFrom);
-                                var s = NextStream().ToString();
-                                await SendI("img", s, "14", "0", mime, rect.X.ToString(), rect.Y.ToString());
-                                await SendBlobs(s, img);
-                                await SendI("end", s);
+                                // posun obsahu (posúvanie zoznamu/textu): prehliadač skopíruje, čo už má, a dostane len nové riadky
+                                var scroll = ci < lossyFrom ? shadow.DetectScroll(rect, data, stride) : null;
+                                if (scroll is { } sc)
+                                {
+                                    await SendI("copy", "0", sc.Copy.Src.X.ToString(), sc.Copy.Src.Y.ToString(), sc.Copy.Src.W.ToString(), sc.Copy.Src.H.ToString(),
+                                        "12", "0", sc.Copy.Dx.ToString(), sc.Copy.Dy.ToString());
+                                    encoder.NoteCopy(sc.Copy);
+                                    shadow.Copy(sc.Copy);
+                                    scrollsDetected++;
+                                    foreach (var part in sc.Parts)
+                                    {
+                                        var (pd, ps) = FrameShadow.Slice(rect, data, stride, part);
+                                        await SendImage(part, pd, ps, false);
+                                    }
+                                    continue;
+                                }
+                                await SendImage(rect, data, stride, ci >= lossyFrom);
                             }
                             if (captured.Count > 0)
                             {
@@ -383,6 +398,16 @@ public sealed partial class NativeTunnelHandler(TunnelRegistry registry, DataPat
                         await Task.Delay(8, ct); // krátke zlúčenie zmien do jedného snímku
                 }
             }, ct);
+
+            async Task SendImage(DirtyRect rect, byte[] data, int stride, bool lossless)
+            {
+                var (mime, img) = encoder.Encode(rect, data, stride, forceLossless: lossless);
+                var s = NextStream().ToString();
+                await SendI("img", s, "14", "0", mime, rect.X.ToString(), rect.Y.ToString());
+                await SendBlobs(s, img);
+                await SendI("end", s);
+                shadow.Write(rect, data, stride);
+            }
 
             async Task SendBlobs(string stream, byte[] data)
             {
@@ -481,9 +506,9 @@ public sealed partial class NativeTunnelHandler(TunnelRegistry registry, DataPat
             log.LogInformation("RDP {App}/{User}: odoslaný obraz PNG {PngCount}× {PngKb} kB, JPEG {JpegCount}× {JpegKb} kB",
                 app.Id, user.RdpUsername, encoder.PngCount, encoder.PngBytes / 1024, encoder.JpegCount, encoder.JpegBytes / 1024);
             double ms(long ticks) => ticks * 1000.0 / System.Diagnostics.Stopwatch.Frequency;
-            log.LogInformation("RDP {App}/{User}: výkon obrazu {Frames} snímok, kódovanie priemer {EncAvg:F1} ms / max {EncMax:F1} ms, vykreslenie v prehliadači priemer {RttAvg} ms / max {RttMax} ms, vstup → snímok priemer {InAvg} ms / max {InMax} ms ({InCount}×), najviac za sekundu: zo servera {PaintsPerSec}, odoslané {FramesPerSec}, posuny obsahu {Copies}, JPEG kvôli pomalej sieti {Congested}×",
+            log.LogInformation("RDP {App}/{User}: výkon obrazu {Frames} snímok, kódovanie priemer {EncAvg:F1} ms / max {EncMax:F1} ms, vykreslenie v prehliadači priemer {RttAvg} ms / max {RttMax} ms, vstup → snímok priemer {InAvg} ms / max {InMax} ms ({InCount}×), najviac za sekundu: zo servera {PaintsPerSec}, odoslané {FramesPerSec}, posuny obsahu {Copies} + rozpoznané {Scrolls}, JPEG kvôli pomalej sieti {Congested}×",
                 app.Id, user.RdpUsername, frames, frames > 0 ? ms(encodeTicks) / frames : 0, ms(encodeMaxTicks), rttCount > 0 ? rttTotal / rttCount : 0, rttMax,
-                inCount > 0 ? inTotal / inCount : 0, inMax, inCount, maxPaintsPerSec, maxFramesPerSec, copiesSent, encoder.CongestedFrames);
+                inCount > 0 ? inTotal / inCount : 0, inMax, inCount, maxPaintsPerSec, maxFramesPerSec, copiesSent, scrollsDetected, encoder.CongestedFrames);
             db.Audit(user.Username, tunnel.ClientIp, "app.disconnect", $"{app.Name} ({(int)(DateTimeOffset.UtcNow - started).TotalMinutes} min)");
         }
     }
