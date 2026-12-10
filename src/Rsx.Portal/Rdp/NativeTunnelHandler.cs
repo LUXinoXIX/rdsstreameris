@@ -121,6 +121,7 @@ public sealed partial class NativeTunnelHandler(TunnelRegistry registry, DataPat
         int outstandingSyncs = 0;
         // meranie výkonu obrazu (zapisuje sa do logu pri odpojení)
         long frames = 0, encodeTicks = 0, encodeMaxTicks = 0, rttCount = 0, rttTotal = 0, rttMax = 0;
+        long lastInputAt = 0, inCount = 0, inTotal = 0, inMax = 0; // vstup (klik, kláves, koliesko) → odoslaný snímok
         // Diagnostika (len pri premennej RSX_FB_DUMP_DIR): každých 10 s uloží celý framebuffer ako PNG.
         var fbDumpDir = Environment.GetEnvironmentVariable("RSX_FB_DUMP_DIR");
         long lastDump = Environment.TickCount64;
@@ -178,7 +179,7 @@ public sealed partial class NativeTunnelHandler(TunnelRegistry registry, DataPat
                             case "mouse":
                                 if (a.Count >= 3 && int.TryParse(a[0], out var mx) && int.TryParse(a[1], out var my) && int.TryParse(a[2], out var mb))
                                 {
-                                    if (mb != 0) viewer.Shared.SetPrimary(viewer);
+                                    if (mb != 0) { viewer.Shared.SetPrimary(viewer); Interlocked.CompareExchange(ref lastInputAt, Environment.TickCount64, 0); }
                                     session.Mouse(mx, my, mb);
                                 }
                                 break;
@@ -187,6 +188,7 @@ public sealed partial class NativeTunnelHandler(TunnelRegistry registry, DataPat
                                 {
                                     bool down = a[1] == "1";
                                     viewer.Shared.SetPrimary(viewer);
+                                    if (down) Interlocked.CompareExchange(ref lastInputAt, Environment.TickCount64, 0);
                                     var act = keys.Map(keysym, down);
                                     if (act != null) session.Key(act.Value, down);
                                 }
@@ -339,6 +341,8 @@ public sealed partial class NativeTunnelHandler(TunnelRegistry registry, DataPat
                             {
                                 long dt = System.Diagnostics.Stopwatch.GetTimestamp() - t0;
                                 frames++; encodeTicks += dt; if (dt > encodeMaxTicks) encodeMaxTicks = dt;
+                                long inAt = Interlocked.Exchange(ref lastInputAt, 0);
+                                if (inAt > 0) { long d = Environment.TickCount64 - inAt; if (d < 5000) { inCount++; inTotal += d; if (d > inMax) inMax = d; } }
                                 Interlocked.Increment(ref outstandingSyncs);
                                 await SendI("sync", Environment.TickCount64.ToString());
                             }
@@ -446,8 +450,9 @@ public sealed partial class NativeTunnelHandler(TunnelRegistry registry, DataPat
             log.LogInformation("RDP {App}/{User}: odoslaný obraz PNG {PngCount}× {PngKb} kB, JPEG {JpegCount}× {JpegKb} kB",
                 app.Id, user.RdpUsername, encoder.PngCount, encoder.PngBytes / 1024, encoder.JpegCount, encoder.JpegBytes / 1024);
             double ms(long ticks) => ticks * 1000.0 / System.Diagnostics.Stopwatch.Frequency;
-            log.LogInformation("RDP {App}/{User}: výkon obrazu {Frames} snímok, kódovanie priemer {EncAvg:F1} ms / max {EncMax:F1} ms, vykreslenie v prehliadači priemer {RttAvg} ms / max {RttMax} ms",
-                app.Id, user.RdpUsername, frames, frames > 0 ? ms(encodeTicks) / frames : 0, ms(encodeMaxTicks), rttCount > 0 ? rttTotal / rttCount : 0, rttMax);
+            log.LogInformation("RDP {App}/{User}: výkon obrazu {Frames} snímok, kódovanie priemer {EncAvg:F1} ms / max {EncMax:F1} ms, vykreslenie v prehliadači priemer {RttAvg} ms / max {RttMax} ms, vstup → snímok priemer {InAvg} ms / max {InMax} ms ({InCount}×)",
+                app.Id, user.RdpUsername, frames, frames > 0 ? ms(encodeTicks) / frames : 0, ms(encodeMaxTicks), rttCount > 0 ? rttTotal / rttCount : 0, rttMax,
+                inCount > 0 ? inTotal / inCount : 0, inMax, inCount);
             db.Audit(user.Username, tunnel.ClientIp, "app.disconnect", $"{app.Name} ({(int)(DateTimeOffset.UtcNow - started).TotalMinutes} min)");
         }
     }

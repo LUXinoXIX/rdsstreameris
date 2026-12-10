@@ -151,6 +151,7 @@ export default function AppSession() {
     // Zoznam okien aplikácie posiela portál vlastnou inštrukciou; ostatné spracuje Guacamole klient.
     const guacInstruction = tunnel.oninstruction;
     tunnel.oninstruction = (opcode: string, args: string[]) => {
+      if (opcode === 'sync') (window as unknown as { __rsxSyncs?: number }).__rsxSyncs = ((window as unknown as { __rsxSyncs?: number }).__rsxSyncs ?? 0) + 1; // počet snímok (meranie v teste)
       if (opcode !== 'rsx-windows') { guacInstruction?.(opcode, args); return; }
       if (clientRef.current !== client) return;
       let list: RemoteWindow[] = [];

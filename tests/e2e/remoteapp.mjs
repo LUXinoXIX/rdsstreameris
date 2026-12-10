@@ -234,6 +234,8 @@ try {
   await measure(page, 'koliesko myši', (i) => page.mouse.wheel(0, i % 2 ? 300 : -300));
   await measure(page, 'šípka (kurzor)', (i) => page.keyboard.press(i % 2 ? 'ArrowDown' : 'ArrowUp'));
   // plynulosť: rýchle posúvanie kolieskom 3 s – koľko snímok za sekundu prehliadač dostane
+  const syncs0 = await page.evaluate(() => window.__rsxSyncs ?? 0);
+  const fpsT0 = Date.now();
   const fps = await (async () => {
     const counter = page.evaluate(() => new Promise((resolve) => {
       const c = [...document.querySelectorAll('.display canvas')].filter((x) => !x.classList.contains('window-mask'))
@@ -249,7 +251,8 @@ try {
     for (let i = 0; i < 60; i++) { await page.mouse.wheel(0, i % 20 < 10 ? 120 : -120); await page.waitForTimeout(45); }
     return counter;
   })();
-  note(`plynulosť pri posúvaní kolieskom: ${Number(fps).toFixed(1)} snímok/s`);
+  const syncs1 = await page.evaluate(() => window.__rsxSyncs ?? 0);
+  note(`plynulosť pri posúvaní kolieskom: ${Number(fps).toFixed(1)} zmien obrazu/s, ${((syncs1 - syncs0) * 1000 / (Date.now() - fpsT0)).toFixed(1)} snímok/s zo servera`);
 
   // zatvorenie aplikácie (Alt+F4, neuložiť) – očakávame „Aplikácia bola ukončená“, nie chybu
   await page.bringToFront();
