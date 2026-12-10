@@ -59,7 +59,14 @@ try {
   await page.keyboard.type('Druhy riadok');
   // slovenská diakritika ako samostatné stlačenia kláves (keyboard.type by ju vložil bez klávesových udalostí)
   await page.keyboard.press('Enter');
-  for (const ch of 'ľščťžýáíéúäôň ĽŠČ') await page.keyboard.press(ch);
+  // Playwright tieto klávesy nepozná – pošleme udalosti ako slovenská klávesnica (keydown/keypress/keyup s key = znak)
+  for (const ch of 'ľščťžýáíéúäôň ĽŠČ') {
+    await page.evaluate((c) => {
+      for (const type of ['keydown', 'keypress', 'keyup'])
+        document.dispatchEvent(new KeyboardEvent(type, { key: c, charCode: type === 'keypress' ? c.codePointAt(0) : 0, bubbles: true, cancelable: true }));
+    }, ch);
+    await page.waitForTimeout(40);
+  }
   await page.waitForTimeout(3000);
   await shot(page, '02-po-pisani');
 
