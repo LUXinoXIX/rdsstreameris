@@ -27,6 +27,10 @@ typedef void(RSX_CALL* rsx_window_cb)(void* user, int32_t op, uint32_t id, uint3
                                       uint32_t exstyle, int32_t show, int32_t x, int32_t y, int32_t w, int32_t h,
                                       const char* title_utf8);
 
+/* Server posunul obsah obrazovky (napr. posúvanie zoznamu): oblasť (sx,sy,w,h) sa skopírovala na (dx,dy).
+ * Cieľová oblasť sa už nehlási cez on_paint – stačí ju v prehliadači skopírovať. */
+typedef void(RSX_CALL* rsx_copy_cb)(void* user, int32_t sx, int32_t sy, int32_t w, int32_t h, int32_t dx, int32_t dy);
+
 typedef struct
 {
 	rsx_paint_cb on_paint;         /* zmenená oblasť framebufferu */
@@ -35,6 +39,7 @@ typedef struct
 	rsx_pointer_cb on_pointer;     /* tvar kurzora (BGRA, môže byť NULL = skryť) */
 	rsx_state_cb on_state;         /* 1 = pripojené, 2 = odpojené (code = dôvod) */
 	rsx_window_cb on_window;       /* zmena okna RemoteApp (môže byť NULL) */
+	rsx_copy_cb on_copy;           /* posun obsahu obrazovky (ScrBlt) – môže byť NULL, potom sa hlási ako zmena */
 } rsx_callbacks;
 
 typedef struct

@@ -162,8 +162,8 @@ public sealed class SharedRdp
                     lastScan = Environment.TickCount64;
                     Session.ScanForChanges();
                 }
-                var dirty = Session.TakeDirty();
-                if (dirty.Count > 0)
+                var dirty = Session.TakeUpdates(out var copies);
+                if (dirty.Count > 0 || copies.Count > 0)
                     lock (_gate)
                     {
                         // karta dostane len zmeny, ktoré zasahujú do okien jej aplikácie (alebo neznámych okien)
@@ -171,6 +171,13 @@ public sealed class SharedRdp
                         foreach (var v in _viewers)
                         {
                             var visible = shared ? VisibleRectsLocked(v) : null;
+                            // posuny obsahu najprv (server ich urobil pred zmenami, ktoré prišli s nimi)
+                            foreach (var c in copies)
+                            {
+                                bool inside = visible == null || visible.Any(w => w.Contains(c.Src) && w.Contains(c.Dst));
+                                if (inside) v.AddCopy(c);
+                                else if (visible!.Any(w => w.Near(c.Dst, 0))) v.AddDirty(c.Dst);
+                            }
                             foreach (var r in dirty)
                                 if (visible == null || visible.Any(w => w.Near(r, 0))) v.AddDirty(r);
                         }
@@ -414,12 +421,32 @@ public sealed class RdpViewer
         _signal.Release();
     }
 
-    public List<DirtyRect> TakeDirty()
+    private readonly List<CopyRect> _copies = new();
+
+    /// <summary>Posun obsahu: ak zdroj čaká na neodoslanú zmenu, prehliadač ho nemá aktuálny – pošle sa cieľ ako zmena.</summary>
+    internal void AddCopy(CopyRect c)
+    {
+        bool asDirty;
+        lock (_dirtyLock)
+        {
+            asDirty = _dirty.Any(d => d.Intersects(c.Src)) || _copies.Count >= 64;
+            if (!asDirty) _copies.Add(c);
+        }
+        if (asDirty) AddDirty(c.Dst);
+        else _signal.Release();
+    }
+
+    public List<DirtyRect> TakeDirty() => TakeUpdates(out _);
+
+    /// <summary>Vyberie posuny (poslať prvé) a zmenené oblasti.</summary>
+    public List<DirtyRect> TakeUpdates(out List<CopyRect> copies)
     {
         lock (_dirtyLock)
         {
             var list = _dirty.ToList();
             _dirty.Clear();
+            copies = _copies.ToList();
+            _copies.Clear();
             return list;
         }
     }

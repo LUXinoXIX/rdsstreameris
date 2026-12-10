@@ -122,6 +122,8 @@ public sealed partial class NativeTunnelHandler(TunnelRegistry registry, DataPat
         // meranie výkonu obrazu (zapisuje sa do logu pri odpojení)
         long frames = 0, encodeTicks = 0, encodeMaxTicks = 0, rttCount = 0, rttTotal = 0, rttMax = 0;
         long secAt = Environment.TickCount64, secPaints = session.Paints, secFrames = 0, maxPaintsPerSec = 0, maxFramesPerSec = 0;
+        long copiesSent = 0;
+        double rttEma = -1;
         long lastInputAt = 0, inCount = 0, inTotal = 0, inMax = 0; // vstup (klik, kláves, koliesko) → odoslaný snímok
         // Diagnostika (len pri premennej RSX_FB_DUMP_DIR): každých 10 s uloží celý framebuffer ako PNG.
         var fbDumpDir = Environment.GetEnvironmentVariable("RSX_FB_DUMP_DIR");
@@ -173,7 +175,13 @@ public sealed partial class NativeTunnelHandler(TunnelRegistry registry, DataPat
                                 if (a.Count > 0 && long.TryParse(a[0], out var sentAt))
                                 {
                                     long rtt = Environment.TickCount64 - sentAt;
-                                    if (rtt >= 0 && rtt < 60_000) { rttCount++; rttTotal += rtt; if (rtt > rttMax) rttMax = rtt; }
+                                    if (rtt >= 0 && rtt < 60_000)
+                                    {
+                                        rttCount++; rttTotal += rtt; if (rtt > rttMax) rttMax = rtt;
+                                        // kĺzavý priemer potvrdenia snímky – nad 120 ms považujeme sieť za pomalú
+                                        rttEma = rttEma < 0 ? rtt : rttEma * 0.8 + rtt * 0.2;
+                                        encoder.Congested = rttEma > (encoder.Congested ? 80 : 120);
+                                    }
                                 }
                                 viewer.Wake(); // ďalší snímok môže ísť hneď, nečakáme na časový limit
                                 break;
@@ -329,8 +337,22 @@ public sealed partial class NativeTunnelHandler(TunnelRegistry registry, DataPat
                             }
                             catch (Exception ex) { log.LogWarning(ex, "FB dump zlyhal"); }
                         }
-                        var dirty = viewer.TakeDirty();
+                        var dirty = viewer.TakeUpdates(out var copies);
                         var refine = encoder.TakeRefinements();
+                        // posuny obsahu (napr. posúvanie zoznamu): prehliadač skopíruje časť obrazu sám
+                        foreach (var c in copies)
+                        {
+                            await SendI("copy", "0", c.Src.X.ToString(), c.Src.Y.ToString(), c.Src.W.ToString(), c.Src.H.ToString(),
+                                "12", "0", c.Dx.ToString(), c.Dy.ToString());
+                            encoder.NoteCopy(c);
+                            copiesSent++;
+                        }
+                        if (copies.Count > 0 && dirty.Count == 0 && refine.Count == 0)
+                        {
+                            frames++;
+                            Interlocked.Increment(ref outstandingSyncs);
+                            await SendI("sync", Environment.TickCount64.ToString());
+                        }
                         if (dirty.Count > 0 || refine.Count > 0)
                         {
                             long t0 = System.Diagnostics.Stopwatch.GetTimestamp();
@@ -459,9 +481,9 @@ public sealed partial class NativeTunnelHandler(TunnelRegistry registry, DataPat
             log.LogInformation("RDP {App}/{User}: odoslaný obraz PNG {PngCount}× {PngKb} kB, JPEG {JpegCount}× {JpegKb} kB",
                 app.Id, user.RdpUsername, encoder.PngCount, encoder.PngBytes / 1024, encoder.JpegCount, encoder.JpegBytes / 1024);
             double ms(long ticks) => ticks * 1000.0 / System.Diagnostics.Stopwatch.Frequency;
-            log.LogInformation("RDP {App}/{User}: výkon obrazu {Frames} snímok, kódovanie priemer {EncAvg:F1} ms / max {EncMax:F1} ms, vykreslenie v prehliadači priemer {RttAvg} ms / max {RttMax} ms, vstup → snímok priemer {InAvg} ms / max {InMax} ms ({InCount}×), najviac za sekundu: zo servera {PaintsPerSec}, odoslané {FramesPerSec}",
+            log.LogInformation("RDP {App}/{User}: výkon obrazu {Frames} snímok, kódovanie priemer {EncAvg:F1} ms / max {EncMax:F1} ms, vykreslenie v prehliadači priemer {RttAvg} ms / max {RttMax} ms, vstup → snímok priemer {InAvg} ms / max {InMax} ms ({InCount}×), najviac za sekundu: zo servera {PaintsPerSec}, odoslané {FramesPerSec}, posuny obsahu {Copies}, JPEG kvôli pomalej sieti {Congested}×",
                 app.Id, user.RdpUsername, frames, frames > 0 ? ms(encodeTicks) / frames : 0, ms(encodeMaxTicks), rttCount > 0 ? rttTotal / rttCount : 0, rttMax,
-                inCount > 0 ? inTotal / inCount : 0, inMax, inCount, maxPaintsPerSec, maxFramesPerSec);
+                inCount > 0 ? inTotal / inCount : 0, inMax, inCount, maxPaintsPerSec, maxFramesPerSec, copiesSent, encoder.CongestedFrames);
             db.Audit(user.Username, tunnel.ClientIp, "app.disconnect", $"{app.Name} ({(int)(DateTimeOffset.UtcNow - started).TotalMinutes} min)");
         }
     }

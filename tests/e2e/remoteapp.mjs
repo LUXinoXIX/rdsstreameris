@@ -178,6 +178,13 @@ try {
   await page2.waitForTimeout(1500);
   const after = await masked();
   await resizeWindow(page2, '11c-zmena-velkosti-druha-karta');
+  // posúvanie mriežky znakov (klasický Win32 ovládací prvok – server posiela posun obsahu)
+  for (let i = 0; i < 4; i++) { await page2.keyboard.press('PageDown'); await page2.waitForTimeout(250); }
+  await page2.waitForTimeout(1500);
+  await shot(page2, '11d-mriezka-posunuta');
+  for (let i = 0; i < 4; i++) { await page2.keyboard.press('PageUp'); await page2.waitForTimeout(250); }
+  await page2.waitForTimeout(1500);
+  await shot(page2, '11e-mriezka-spat');
   note(`zmena veľkosti okna v druhej karte: viditeľné ${await masked()} %`);
   note(`presúvanie okna v druhej karte: pred ${before} %, najviac počas ${worst} %, po ${after} % viditeľného => ${worst <= Math.max(before, after) + 8 ? 'OK – pozadie ostalo zakryté' : 'CHYBA – počas presúvania vidno inú aplikáciu'}`);
   await page.bringToFront();

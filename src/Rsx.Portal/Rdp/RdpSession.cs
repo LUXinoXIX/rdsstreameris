@@ -34,6 +34,14 @@ public sealed record DirtyRect(int X, int Y, int W, int H)
     }
     public bool Near(DirtyRect o, int margin) =>
         X - margin <= o.Right && o.X - margin <= Right && Y - margin <= o.Bottom && o.Y - margin <= Bottom;
+    public bool Intersects(DirtyRect o) => X < o.Right && o.X < Right && Y < o.Bottom && o.Y < Bottom;
+    public bool Contains(DirtyRect o) => X <= o.X && Y <= o.Y && o.Right <= Right && o.Bottom <= Bottom;
+}
+
+/// <summary>Posun obsahu obrazovky: oblasť Src sa skopírovala na (Dx, Dy).</summary>
+public sealed record CopyRect(DirtyRect Src, int Dx, int Dy)
+{
+    public DirtyRect Dst => new(Dx, Dy, Src.W, Src.H);
 }
 
 /// <summary>
@@ -65,6 +73,7 @@ public sealed unsafe class RdpSession : IDisposable
             OnPointer = &OnPointer,
             OnState = &OnState,
             OnWindow = &OnWindow,
+            OnCopy = Environment.GetEnvironmentVariable("RSX_NO_SCRBLT_COPY") == null ? &OnCopy : null,
         };
         _handle = RsxRdpNative.Create(&cb, GCHandle.ToIntPtr(_self));
         if (_handle == IntPtr.Zero) throw new InvalidOperationException("FreeRDP kontext sa nepodarilo vytvoriť.");
@@ -136,15 +145,68 @@ public sealed unsafe class RdpSession : IDisposable
     // ---------- Obraz ----------
     public Task<bool> WaitForChangeAsync(TimeSpan timeout, CancellationToken ct) => _signal.WaitAsync(timeout, ct);
 
-    public List<DirtyRect> TakeDirty()
+    public List<DirtyRect> TakeDirty() => TakeUpdates(out _);
+
+    /// <summary>Vyberie zmenené oblasti a posuny obsahu (posuny treba v prehliadači použiť pred zmenami).</summary>
+    public List<DirtyRect> TakeUpdates(out List<CopyRect> copies)
     {
         lock (_dirtyLock)
         {
             var list = _dirty.ToList();
             _dirty.Clear();
+            copies = _copies.ToList();
+            _copies.Clear();
             return list;
         }
     }
+
+    private readonly List<CopyRect> _copies = new();
+
+    /// <summary>
+    /// Posun obsahu zo servera. Prehliadač ho môže skopírovať sám, len ak má zdrojovú oblasť aktuálnu
+    /// (nečaká na ňu žiadna neodoslaná zmena); inak sa cieľ pošle ako bežná zmena.
+    /// </summary>
+    private void AddCopy(CopyRect c)
+    {
+        bool asDirty;
+        lock (_dirtyLock)
+        {
+            asDirty = _dirty.Any(d => d.Intersects(c.Src)) || _copies.Count >= 64;
+            if (!asDirty) _copies.Add(c);
+        }
+        Interlocked.Increment(ref _copyCount);
+        if (asDirty) AddDirty(c.Dst);
+        else
+        {
+            MarkTilesReported(c.Dst);
+            if (_signal.CurrentCount == 0) _signal.Release();
+        }
+    }
+
+    private long _copyCount;
+    /// <summary>Počet posunov obsahu zo servera (meranie výkonu).</summary>
+    public long Copies => Interlocked.Read(ref _copyCount);
+
+    /// <summary>Dlaždice celé pokryté nahlásenou zmenou pri najbližšej kontrole obrazu preskočíme (už sa posielajú).</summary>
+    private void MarkTilesReported(DirtyRect r)
+    {
+        var hashes = _tileHashes;
+        int cols = _tileCols, rows = _tileRows, fw = _tileFbW, fh = _tileFbH;
+        if (hashes == null || hashes.Length < cols * rows) return;
+        int tx0 = (r.X + Tile - 1) / Tile, ty0 = (r.Y + Tile - 1) / Tile;
+        for (int ty = Math.Max(0, ty0); ty < rows; ty++)
+        {
+            int bottom = Math.Min((ty + 1) * Tile, fh);
+            if (bottom > r.Bottom) break;
+            for (int tx = Math.Max(0, tx0); tx < cols; tx++)
+            {
+                int right = Math.Min((tx + 1) * Tile, fw);
+                if (right > r.Right) break;
+                hashes[ty * cols + tx] = TileReported;
+            }
+        }
+    }
+    private const ulong TileReported = 2; // párne číslo – skutočný hash je vždy nepárny
 
     /// <summary>Skopíruje oblasti z framebufferu (pod zámkom FreeRDP) a vráti (obdĺžnik, BGRX dáta, stride).</summary>
     public List<(DirtyRect Rect, byte[] Data, int Stride)> Capture(List<DirtyRect> rects, out int fbWidth, out int fbHeight)
@@ -207,7 +269,8 @@ public sealed unsafe class RdpSession : IDisposable
                     }
                     hash |= 1; // 0 = ešte nikdy neodoslané
                     ref ulong slot = ref _tileHashes[ty * _tileCols + tx];
-                    if (slot != hash) { slot = hash; changed.Add(new DirtyRect(x0, y0, tw, th)); }
+                    if (slot == TileReported) slot = hash; // zmena už išla cez hlásenie zo servera
+                    else if (slot != hash) { slot = hash; changed.Add(new DirtyRect(x0, y0, tw, th)); }
                 }
             }
         }
@@ -249,8 +312,14 @@ public sealed unsafe class RdpSession : IDisposable
         var s = From(user);
         if (s == null) return;
         Interlocked.Increment(ref s._paints);
-        s.AddDirty(new DirtyRect(x, y, w, h));
+        var r = new DirtyRect(x, y, w, h);
+        s.AddDirty(r);
+        s.MarkTilesReported(r);
     }
+
+    [UnmanagedCallersOnly(CallConvs = new[] { typeof(CallConvCdecl) })]
+    private static void OnCopy(IntPtr user, int sx, int sy, int w, int h, int dx, int dy)
+        => From(user)?.AddCopy(new CopyRect(new DirtyRect(sx, sy, w, h), dx, dy));
 
     private long _paints;
     /// <summary>Počet vykreslení zo servera (meranie výkonu).</summary>
