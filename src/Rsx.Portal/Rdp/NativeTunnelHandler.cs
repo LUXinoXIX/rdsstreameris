@@ -135,8 +135,10 @@ public sealed partial class NativeTunnelHandler(TunnelRegistry registry, DataPat
         db.Audit(user.Username, tunnel.ClientIp, "app.connect", app.Name);
         int outstandingSyncs = 0;
         // meranie výkonu obrazu (zapisuje sa do logu pri odpojení)
-        long frames = 0, encodeTicks = 0, encodeMaxTicks = 0, rttCount = 0, rttTotal = 0, rttMax = 0;
+        long frames = 0, encodeTicks = 0, encodeMaxTicks = 0, rttCount = 0, rttTotal = 0, rttMax = 0, rttMin = long.MaxValue;
+        long srvCount = 0, srvTotal = 0, srvMax = 0, portalTotal = 0; // vstup → prvé prekreslenie na serveri, prekreslenie → odoslanie
         long secAt = Environment.TickCount64, secPaints = session.Paints, secFrames = 0, maxPaintsPerSec = 0, maxFramesPerSec = 0;
+        var frame = new StringBuilder(); // rozpracovaný snímok (posiela ho len odosielací cyklus)
         long copiesSent = 0, scrollsDetected = 0, lastVaultCheck = Environment.TickCount64;
         var shadow = new FrameShadow(); // čo má prehliadač na obrazovke (rozpoznanie posunu)
         double rttEma = -1;
@@ -193,7 +195,7 @@ public sealed partial class NativeTunnelHandler(TunnelRegistry registry, DataPat
                                     long rtt = Environment.TickCount64 - sentAt;
                                     if (rtt >= 0 && rtt < 60_000)
                                     {
-                                        rttCount++; rttTotal += rtt; if (rtt > rttMax) rttMax = rtt;
+                                        rttCount++; rttTotal += rtt; if (rtt > rttMax) rttMax = rtt; if (rtt < rttMin) rttMin = rtt;
                                         // kĺzavý priemer potvrdenia snímky – nad 120 ms považujeme sieť za pomalú
                                         rttEma = rttEma < 0 ? rtt : rttEma * 0.8 + rtt * 0.2;
                                         encoder.Congested = rttEma > (encoder.Congested ? 80 : 120);
@@ -204,7 +206,7 @@ public sealed partial class NativeTunnelHandler(TunnelRegistry registry, DataPat
                             case "mouse":
                                 if (a.Count >= 3 && int.TryParse(a[0], out var mx) && int.TryParse(a[1], out var my) && int.TryParse(a[2], out var mb))
                                 {
-                                    if (mb != 0) { viewer.Shared.SetPrimary(viewer); Interlocked.CompareExchange(ref lastInputAt, Environment.TickCount64, 0); }
+                                    if (mb != 0) { viewer.Shared.SetPrimary(viewer); if (Interlocked.CompareExchange(ref lastInputAt, Environment.TickCount64, 0) == 0) session.MarkInput(); }
                                     session.Mouse(mx, my, mb);
                                 }
                                 break;
@@ -213,7 +215,7 @@ public sealed partial class NativeTunnelHandler(TunnelRegistry registry, DataPat
                                 {
                                     bool down = a[1] == "1";
                                     viewer.Shared.SetPrimary(viewer);
-                                    if (down) Interlocked.CompareExchange(ref lastInputAt, Environment.TickCount64, 0);
+                                    if (down && Interlocked.CompareExchange(ref lastInputAt, Environment.TickCount64, 0) == 0) session.MarkInput();
                                     var act = keys.Map(keysym, down);
                                     if (act != null) session.Key(act.Value, down);
                                 }
@@ -364,7 +366,7 @@ public sealed partial class NativeTunnelHandler(TunnelRegistry registry, DataPat
                         // posuny obsahu (napr. posúvanie zoznamu): prehliadač skopíruje časť obrazu sám
                         foreach (var c in copies)
                         {
-                            await SendI("copy", "0", c.Src.X.ToString(), c.Src.Y.ToString(), c.Src.W.ToString(), c.Src.H.ToString(),
+                            await FrameI("copy", "0", c.Src.X.ToString(), c.Src.Y.ToString(), c.Src.W.ToString(), c.Src.H.ToString(),
                                 "12", "0", c.Dx.ToString(), c.Dy.ToString());
                             encoder.NoteCopy(c);
                             shadow.Copy(c);
@@ -374,7 +376,8 @@ public sealed partial class NativeTunnelHandler(TunnelRegistry registry, DataPat
                         {
                             frames++;
                             Interlocked.Increment(ref outstandingSyncs);
-                            await SendI("sync", Environment.TickCount64.ToString());
+                            await FrameI("sync", Environment.TickCount64.ToString());
+                            await FlushFrame();
                         }
                         if (dirty.Count > 0 || refine.Count > 0)
                         {
@@ -390,7 +393,7 @@ public sealed partial class NativeTunnelHandler(TunnelRegistry registry, DataPat
                                 var scroll = ci < lossyFrom ? shadow.DetectScroll(rect, data, stride) : null;
                                 if (scroll is { } sc)
                                 {
-                                    await SendI("copy", "0", sc.Copy.Src.X.ToString(), sc.Copy.Src.Y.ToString(), sc.Copy.Src.W.ToString(), sc.Copy.Src.H.ToString(),
+                                    await FrameI("copy", "0", sc.Copy.Src.X.ToString(), sc.Copy.Src.Y.ToString(), sc.Copy.Src.W.ToString(), sc.Copy.Src.H.ToString(),
                                         "12", "0", sc.Copy.Dx.ToString(), sc.Copy.Dy.ToString());
                                     encoder.NoteCopy(sc.Copy);
                                     shadow.Copy(sc.Copy);
@@ -398,35 +401,67 @@ public sealed partial class NativeTunnelHandler(TunnelRegistry registry, DataPat
                                     foreach (var part in sc.Parts)
                                     {
                                         var (pd, ps) = FrameShadow.Slice(rect, data, stride, part);
-                                        await SendImage(part, pd, ps, false);
+                                        await FrameImage(part, pd, ps, false);
                                     }
                                     continue;
                                 }
-                                await SendImage(rect, data, stride, ci >= lossyFrom);
+                                await FrameImage(rect, data, stride, ci >= lossyFrom);
                             }
                             if (captured.Count > 0)
                             {
                                 long dt = System.Diagnostics.Stopwatch.GetTimestamp() - t0;
                                 frames++; encodeTicks += dt; if (dt > encodeMaxTicks) encodeMaxTicks = dt;
                                 long inAt = Interlocked.Exchange(ref lastInputAt, 0);
-                                if (inAt > 0) { long d = Environment.TickCount64 - inAt; if (d < 5000) { inCount++; inTotal += d; if (d > inMax) inMax = d; } }
+                                if (inAt > 0)
+                                {
+                                    // vstup bez viditeľnej zmeny (klik do prázdna) nemeriame – snímok prišiel kvôli niečomu inému
+                                    long now = Environment.TickCount64, d = now - inAt, paintAt = session.TakeFirstPaintAfterInput();
+                                    if (d < 2000) { inCount++; inTotal += d; if (d > inMax) inMax = d; }
+                                    if (d < 2000 && paintAt >= inAt)
+                                    {
+                                        long srv = paintAt - inAt;
+                                        srvCount++; srvTotal += srv; if (srv > srvMax) srvMax = srv; portalTotal += now - paintAt;
+                                    }
+                                }
                                 Interlocked.Increment(ref outstandingSyncs);
-                                await SendI("sync", Environment.TickCount64.ToString());
+                                await FrameI("sync", Environment.TickCount64.ToString());
+                                await FlushFrame();
                             }
                         }
                     }
+                    await FlushFrame(); // posuny bez obrázkov a pod.
                     if (await viewer.WaitForChangeAsync(TimeSpan.FromMilliseconds(40), ct))
                         await Task.Delay(8, ct); // krátke zlúčenie zmien do jedného snímku
                 }
             }, ct);
 
-            async Task SendImage(DirtyRect rect, byte[] data, int stride, bool lossless)
+            // Celý snímok (posuny, obrázky, sync) ide jednou správou – menej rámcov a TLS záznamov, menšie oneskorenie.
+            async Task FrameI(string opcode, params string[] args)
+            {
+                frame.Append(new GuacInstruction(opcode, args).ToString());
+                if (frame.Length > 1_000_000) await FlushFrame();
+            }
+
+            async Task FlushFrame()
+            {
+                if (frame.Length == 0) return;
+                var text = frame.ToString();
+                frame.Clear();
+                await Send(text);
+            }
+
+            async Task FrameImage(DirtyRect rect, byte[] data, int stride, bool lossless)
             {
                 var (mime, img) = encoder.Encode(rect, data, stride, forceLossless: lossless);
                 var s = NextStream().ToString();
-                await SendI("img", s, "14", "0", mime, rect.X.ToString(), rect.Y.ToString());
-                await SendBlobs(s, img);
-                await SendI("end", s);
+                await FrameI("img", s, "14", "0", mime, rect.X.ToString(), rect.Y.ToString());
+                for (int off = 0; off < img.Length || off == 0; off += BlobChunk)
+                {
+                    int len = Math.Min(BlobChunk, img.Length - off);
+                    await FrameI("blob", s, Convert.ToBase64String(img, off, Math.Max(len, 0)));
+                    if (img.Length == 0) break;
+                }
+                await FrameI("end", s);
                 shadow.Write(rect, data, stride);
             }
 
@@ -527,9 +562,9 @@ public sealed partial class NativeTunnelHandler(TunnelRegistry registry, DataPat
             log.LogInformation("RDP {App}/{User}: odoslaný obraz PNG {PngCount}× {PngKb} kB, JPEG {JpegCount}× {JpegKb} kB",
                 app.Id, user.RdpUsername, encoder.PngCount, encoder.PngBytes / 1024, encoder.JpegCount, encoder.JpegBytes / 1024);
             double ms(long ticks) => ticks * 1000.0 / System.Diagnostics.Stopwatch.Frequency;
-            log.LogInformation("RDP {App}/{User}: výkon obrazu {Frames} snímok, kódovanie priemer {EncAvg:F1} ms / max {EncMax:F1} ms, vykreslenie v prehliadači priemer {RttAvg} ms / max {RttMax} ms, vstup → snímok priemer {InAvg} ms / max {InMax} ms ({InCount}×), najviac za sekundu: zo servera {PaintsPerSec}, odoslané {FramesPerSec}, posuny obsahu {Copies} + rozpoznané {Scrolls}, JPEG kvôli pomalej sieti {Congested}×",
-                app.Id, user.RdpUsername, frames, frames > 0 ? ms(encodeTicks) / frames : 0, ms(encodeMaxTicks), rttCount > 0 ? rttTotal / rttCount : 0, rttMax,
-                inCount > 0 ? inTotal / inCount : 0, inMax, inCount, maxPaintsPerSec, maxFramesPerSec, copiesSent, scrollsDetected, encoder.CongestedFrames);
+            log.LogInformation("RDP {App}/{User}: výkon obrazu {Frames} snímok, kódovanie priemer {EncAvg:F1} ms / max {EncMax:F1} ms, vykreslenie v prehliadači priemer {RttAvg} ms / min {RttMin} ms / max {RttMax} ms, vstup → snímok priemer {InAvg} ms / max {InMax} ms ({InCount}×), z toho server {SrvAvg} ms (max {SrvMax}) a portál {PortalAvg} ms, najviac za sekundu: zo servera {PaintsPerSec}, odoslané {FramesPerSec}, posuny obsahu {Copies} + rozpoznané {Scrolls}, JPEG kvôli pomalej sieti {Congested}×",
+                app.Id, user.RdpUsername, frames, frames > 0 ? ms(encodeTicks) / frames : 0, ms(encodeMaxTicks), rttCount > 0 ? rttTotal / rttCount : 0, rttCount > 0 ? rttMin : 0, rttMax,
+                inCount > 0 ? inTotal / inCount : 0, inMax, inCount, srvCount > 0 ? srvTotal / srvCount : 0, srvMax, srvCount > 0 ? portalTotal / srvCount : 0, maxPaintsPerSec, maxFramesPerSec, copiesSent, scrollsDetected, encoder.CongestedFrames);
             db.Audit(user.Username, tunnel.ClientIp, "app.disconnect", $"{app.Name} ({(int)(DateTimeOffset.UtcNow - started).TotalMinutes} min)");
         }
     }
