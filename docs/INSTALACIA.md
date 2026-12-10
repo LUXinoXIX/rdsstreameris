@@ -42,11 +42,20 @@ Logy: `C:\ProgramData\RsxPortal\logs\` – `install.log` (inštalácia), `portal
 4. **Administrácia → Systém** ukazuje verziu RDP jadra (napr. `rsxrdp 0.2 / FreeRDP 3.x`) a dostupnosť RDP servera.
    Ak jadro „nenačítané“, chýba `rsxrdp.dll` v priečinku `portal` (preinštalujte).
 
+### Priraďovanie aplikácií
+
+Každej aplikácii sa v administrácii priraďujú **používatelia a skupiny z AD** (vyhľadávanie podľa mena). Portál si ukladá ich SID,
+takže premenovanie skupiny v AD priradenie nerozbije. Do AD sa portál pýta s údajmi prihláseného administrátora (servisný účet netreba).
+Ak AD nie je dostupné (napr. lokálne skupiny servera mimo domény), dá sa skupina alebo používateľ pridať ručne podľa názvu.
+Aplikácia bez priradenia je viditeľná len administrátorom. Zmena členstva v AD sa používateľovi prejaví po ďalšom prihlásení.
+Staré nastavenie (zoznam názvov skupín) sa pri prvom spustení novej verzie prevedie automaticky.
+
 ### Testovací scenár
 
 | # | Čo otestovať | Očakávaný výsledok |
 |---|---|---|
-| 1 | Admin → Aplikácie → Publikovať (napr. `C:\Windows\System32\mspaint.exe`, skupina vašej AD skupiny) | Dlaždica sa zobrazí členom skupiny; v registri vznikne `TSAppAllowList\Applications\RSX_…` |
+| 1 | Admin → Aplikácie → Publikovať (napr. `C:\Windows\System32\mspaint.exe`), v poli „Kto aplikáciu vidí“ vyhľadať a pridať AD skupinu alebo používateľa | Dlaždica sa zobrazí členom skupiny / danému používateľovi (po prihlásení); v registri vznikne `TSAppAllowList\Applications\RSX_…` |
+| 1b | Admin → Prístupy → zadať používateľa | Zoznam aplikácií, ktoré uvidí, a cez ktorú skupinu alebo priame priradenie |
 | 2 | Spustenie aplikácie, zmena veľkosti okna | Rozlíšenie sa prispôsobí |
 | 3 | Celá obrazovka | Skratky Alt+Tab / Win idú do aplikácie (Chrome/Edge, Keyboard Lock) |
 | 4 | Kopírovanie textu tam aj späť | Funguje po povolení schránky v prehliadači |

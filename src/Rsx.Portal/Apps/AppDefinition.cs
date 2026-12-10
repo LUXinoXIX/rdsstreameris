@@ -1,3 +1,4 @@
+using System.Text.Json.Serialization;
 using System.Text.RegularExpressions;
 
 namespace Rsx.Portal.Apps;
@@ -16,8 +17,11 @@ public sealed class AppDefinition
     public string? WorkingDirectory { get; set; }
     /// <summary>Ikona ako data URL (PNG/SVG), max. ~256 kB.</summary>
     public string? Icon { get; set; }
-    /// <summary>AD skupiny, ktorých členovia aplikáciu vidia. Prázdne = nikto (okrem adminov).</summary>
-    public List<string> AllowedGroups { get; set; } = new();
+    /// <summary>Používatelia a AD skupiny, ktorí aplikáciu vidia. Prázdne = nikto (okrem adminov).</summary>
+    public List<AppAssignment> Assignments { get; set; } = new();
+    /// <summary>Starý formát (len názvy skupín). Pri načítaní sa prevedie na <see cref="Assignments"/>.</summary>
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+    public List<string>? AllowedGroups { get; set; }
     public Infrastructure.PrintMode Printing { get; set; } = Infrastructure.PrintMode.Agent;
     public bool ClipboardCopy { get; set; } = true;
     public bool ClipboardPaste { get; set; } = true;
@@ -29,6 +33,23 @@ public sealed class AppDefinition
     public bool RequiresSmartCard { get; set; }
     public bool Enabled { get; set; } = true;
     public int SortOrder { get; set; }
+}
+
+public enum AssignmentKind { Group, User }
+
+/// <summary>
+/// Priradenie aplikácie používateľovi alebo AD skupine. Primárne sa porovnáva SID (prežije premenovanie v AD),
+/// ak SID chýba (starý záznam, demo režim, lokálne skupiny bez AD), porovnáva sa názov.
+/// </summary>
+public sealed class AppAssignment
+{
+    [JsonConverter(typeof(JsonStringEnumConverter))]
+    public AssignmentKind Kind { get; set; } = AssignmentKind.Group;
+    /// <summary>sAMAccountName (skupina alebo používateľ), bez domény.</summary>
+    public string Name { get; set; } = "";
+    public string? Sid { get; set; }
+    /// <summary>Zobrazované meno z AD (len informačne).</summary>
+    public string? DisplayName { get; set; }
 }
 
 public static partial class AliasRules

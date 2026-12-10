@@ -1,6 +1,7 @@
 import { NavLink, Navigate, Route, Routes } from 'react-router-dom';
 import type { Me } from '../../lib/api';
 import { Header } from '../Home';
+import AccessAdmin from './AccessAdmin';
 import AppsAdmin from './AppsAdmin';
 import { AuditAdmin, SessionsAdmin } from './MonitorAdmin';
 import { BrandingAdmin, MfaAdmin, SystemAdmin } from './SettingsAdmin';
@@ -8,7 +9,7 @@ import { BrandingAdmin, MfaAdmin, SystemAdmin } from './SettingsAdmin';
 export default function Admin({ me }: { me: Me | null }) {
   if (me && !me.isAdmin) return <Navigate to="/" />;
   const tabs = [
-    ['apps', 'Aplikácie'], ['auth', 'Prihlásenie a MFA'], ['branding', 'Vzhľad'], ['sessions', 'Spojenia'], ['audit', 'Audit'], ['system', 'Systém'],
+    ['apps', 'Aplikácie'], ['access', 'Prístupy'], ['auth', 'Prihlásenie a MFA'], ['branding', 'Vzhľad'], ['sessions', 'Spojenia'], ['audit', 'Audit'], ['system', 'Systém'],
   ];
   return (
     <div className="page">
@@ -21,6 +22,7 @@ export default function Admin({ me }: { me: Me | null }) {
           <Routes>
             <Route index element={<Navigate to="apps" replace />} />
             <Route path="apps" element={<AppsAdmin />} />
+            <Route path="access" element={<AccessAdmin />} />
             <Route path="auth" element={<MfaAdmin />} />
             <Route path="branding" element={<BrandingAdmin />} />
             <Route path="sessions" element={<SessionsAdmin />} />
