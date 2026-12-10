@@ -113,6 +113,15 @@ try {
   await step('05-dialog-otvorit', () => page.keyboard.press('Control+o'), 5000);
   await step('06-dialog-zavrety', () => page.keyboard.press('Escape'), 3000);
   // maximalizácia a obnovenie tlačidlami v lište portálu
+  // zmena veľkosti okna aplikácie (ako ťahanie okraja): Alt+Space → Veľkosť → šípky; snímky počas a po
+  const resizeWindow = async (p, name) => {
+    await p.keyboard.press('Alt+Space'); await p.waitForTimeout(600); await p.keyboard.press('s'); await p.waitForTimeout(400);
+    for (let i = 0; i < 25; i++) { await p.keyboard.press('ArrowRight'); if (i % 2) await p.keyboard.press('ArrowDown'); await p.waitForTimeout(30); }
+    await shot(p, `${name}-pocas`);
+    await p.keyboard.press('Enter');
+    await p.waitForTimeout(2500);
+    await shot(p, `${name}-po`);
+  };
   const barButton = (text) => page.locator('.session-bar button', { hasText: text }).first();
   await step('07-maximalizovane', () => barButton('Maximalizovať').click({ timeout: 5000 }), 4000);
   // maximalizované okno a zväčšenie plochy (ako prechod na celú obrazovku) – okno má vyplniť novú plochu
@@ -127,6 +136,9 @@ try {
   note(`lišta v úzkom okne: ${barFit} => ${bw <= bc + 1 ? 'OK – lišta sa zmestí' : 'CHYBA – lišta je orezaná'}`);
   await step('07e-spat-sirsie', () => page.setViewportSize({ width: 1280, height: 800 }), 5000);
   await step('08-obnovene', () => barButton('Obnoviť veľkosť').click({ timeout: 5000 }), 4000);
+  await page.mouse.click(640, 420);
+  await resizeWindow(page, '08b-zmena-velkosti-okna');
+  note(`po zmene veľkosti okna aplikácie: ${await state()}, plátno ${await statsNow()}`);
   // minimalizácia tlačidlom v lište – má sa ukázať „Minimalizované“ s tlačidlom Obnoviť
   await step('09-minimalizovane-lista', () => barButton('Minimalizovať').click({ timeout: 5000 }), 4000);
   const minOverlay = await page.locator('.overlay', { hasText: 'Minimalizované' }).count();
@@ -165,6 +177,8 @@ try {
   await page2.keyboard.press('Enter');
   await page2.waitForTimeout(1500);
   const after = await masked();
+  await resizeWindow(page2, '11c-zmena-velkosti-druha-karta');
+  note(`zmena veľkosti okna v druhej karte: viditeľné ${await masked()} %`);
   note(`presúvanie okna v druhej karte: pred ${before} %, najviac počas ${worst} %, po ${after} % viditeľného => ${worst <= Math.max(before, after) + 8 ? 'OK – pozadie ostalo zakryté' : 'CHYBA – počas presúvania vidno inú aplikáciu'}`);
   await page.bringToFront();
   await page.waitForTimeout(3000);
