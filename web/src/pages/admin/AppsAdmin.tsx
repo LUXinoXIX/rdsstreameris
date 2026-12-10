@@ -1,9 +1,10 @@
 import { useEffect, useState } from 'react';
 import { api, type AppDefinition } from '../../lib/api';
 import { AppIcon } from '../Home';
+import { AssignmentPicker, AssignmentTag } from './Assignments';
 
 const empty: AppDefinition = {
-  id: '', name: '', alias: '', exePath: '', allowedGroups: [], printing: 'Agent',
+  id: '', name: '', alias: '', exePath: '', assignments: [], printing: 'Agent',
   clipboardCopy: true, clipboardPaste: true, drive: true, upload: true, download: true, audio: true,
   requiresSmartCard: false, enabled: true, sortOrder: 0,
 };
@@ -61,9 +62,10 @@ export default function AppsAdmin() {
           <label>Pracovný priečinok<input value={edit.workingDirectory ?? ''} onChange={(e) => set({ workingDirectory: e.target.value || undefined })} /></label>
           <label>Alias RemoteApp (prefix RSX_ sa doplní)<input value={edit.alias} onChange={(e) => set({ alias: e.target.value })} placeholder="automaticky z názvu" disabled={!isNew && !!edit.alias} /></label>
           <label>Poradie<input type="number" value={edit.sortOrder} onChange={(e) => set({ sortOrder: Number(e.target.value) })} /></label>
-          <label className="span2">AD skupiny s prístupom (oddelené čiarkou)
-            <input value={edit.allowedGroups.join(', ')} onChange={(e) => set({ allowedGroups: e.target.value.split(',').map((s) => s.trim()).filter(Boolean) })} placeholder="APP-Uctovnictvo" />
-          </label>
+          <div className="span2 field">
+            <span className="field-label">Kto aplikáciu vidí (používatelia a skupiny z AD)</span>
+            <AssignmentPicker value={edit.assignments} onChange={(assignments) => set({ assignments })} />
+          </div>
           <label>Tlač
             <select value={edit.printing} onChange={(e) => set({ printing: e.target.value as AppDefinition['printing'] })}>
               <option value="Agent">Lokálna tlačiareň cez agenta (PDF ako záloha)</option>
@@ -103,14 +105,14 @@ export default function AppsAdmin() {
       </div>
       {msg && <div className={'notice ' + msg.kind}>{msg.text}</div>}
       <table className="table">
-        <thead><tr><th></th><th>Názov</th><th>Alias</th><th>Skupiny</th><th>Tlač</th><th>Režim</th><th></th></tr></thead>
+        <thead><tr><th></th><th>Názov</th><th>Alias</th><th>Prístup</th><th>Tlač</th><th>Režim</th><th></th></tr></thead>
         <tbody>
           {apps.map((a) => (
             <tr key={a.id} className={a.enabled ? '' : 'disabled'}>
               <td><AppIcon icon={a.icon} name={a.name} size={28} /></td>
               <td><b>{a.name}</b><div className="muted small">{a.exePath}</div></td>
               <td className="mono small">{a.alias}</td>
-              <td className="small">{a.allowedGroups.join(', ') || <span className="muted">len admini</span>}</td>
+              <td className="small">{a.assignments.length ? <div className="assign-tags">{a.assignments.map((x) => <AssignmentTag key={x.kind + (x.sid ?? x.name)} a={x} />)}</div> : <span className="muted">len admini</span>}</td>
               <td className="small">{{ Agent: 'agent + PDF', Pdf: 'PDF', Disabled: 'nie' }[a.printing]}</td>
               <td className="small">{a.requiresSmartCard ? 'RDP klient (karta)' : 'prehliadač'}</td>
               <td className="right nowrap">
