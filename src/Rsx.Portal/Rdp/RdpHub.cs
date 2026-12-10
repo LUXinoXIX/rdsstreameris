@@ -161,7 +161,17 @@ public sealed class SharedRdp
                 }
                 var dirty = Session.TakeDirty();
                 if (dirty.Count > 0)
-                    lock (_gate) foreach (var v in _viewers) foreach (var r in dirty) v.AddDirty(r);
+                    lock (_gate)
+                    {
+                        // karta dostane len zmeny, ktoré zasahujú do okien jej aplikácie (alebo neznámych okien)
+                        bool shared = _viewers.Count > 1 || _windowApp.Values.Any(a => a == "");
+                        foreach (var v in _viewers)
+                        {
+                            var visible = shared ? VisibleRectsLocked(v) : null;
+                            foreach (var r in dirty)
+                                if (visible == null || visible.Any(w => w.Near(r, 0))) v.AddDirty(r);
+                        }
+                    }
                 await Session.WaitForChangeAsync(TimeSpan.FromMilliseconds(40), CancellationToken.None);
             }
         }
@@ -243,6 +253,19 @@ public sealed class SharedRdp
         foreach (var v in _viewers) v.MarkWindowsChanged();
     }
 
+    /// <summary>Obdĺžniky okien, ktoré karta zobrazuje (jej aplikácia a neznáme okná).</summary>
+    private List<DirtyRect> VisibleRectsLocked(RdpViewer v)
+    {
+        var list = new List<DirtyRect>();
+        foreach (var w in _windows.Values)
+        {
+            if (w.Show == 0 || w.Show == 2 || w.W <= 0 || w.H <= 0) continue;
+            var a = AppOfLocked(w.Id);
+            if (a == null || a == v.App.Id) list.Add(new DirtyRect(w.X, w.Y, w.W, w.H));
+        }
+        return list;
+    }
+
     /// <summary>Aplikácia okna: vlastnené okná (dialógy, menu) patria aplikácii vlastníka. null = neznáma.</summary>
     private string? AppOfLocked(uint id)
     {
@@ -267,7 +290,7 @@ public sealed class SharedRdp
             var all = _windows.Values.ToList();
             var mine = all.Where(Mine)
                 .Where(w => w.Show == 2 || (w.Show != 0 && w.W > 0 && w.H > 0))
-                .Select(w => new { id = w.Id, owner = w.Owner, title = w.Title, show = w.Show, x = w.X, y = w.Y, w = w.W, h = w.H, style = w.Style, ex = w.ExStyle });
+                .Select(w => new { id = w.Id, owner = w.Owner, title = w.Title, show = w.Show, x = w.X, y = w.Y, w = w.W, h = w.H, style = w.Style, ex = w.ExStyle, known = AppOfLocked(w.Id) == viewer.App.Id });
             // poradie: server posiela zoznam od vrchného okna; okná mimo zoznamu dáme naspodok
             var rank = new Dictionary<uint, int>();
             for (int i = 0; i < _zOrder.Length; i++) rank[_zOrder[i]] = i;

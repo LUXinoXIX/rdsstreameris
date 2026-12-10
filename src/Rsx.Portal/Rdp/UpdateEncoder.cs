@@ -15,6 +15,7 @@ public sealed class UpdateEncoder(bool jpegAllowed)
     private const long HotWindowMs = 500;           // opakovaná zmena v tomto čase = „živá“ oblasť
     private const long RefineAfterMs = 700;         // po tomto čase bez zmeny pošleme oblasť bezstratovo
     private const int JpegQuality = 80;
+    private const double ComplexBitsPerPixel = 2.0; // PNG nad 2 bity/pixel = obrazový obsah
 
     private readonly bool _jpeg = jpegAllowed && OperatingSystem.IsWindows();
     private readonly List<(DirtyRect Rect, long At)> _recent = new();
@@ -36,19 +37,24 @@ public sealed class UpdateEncoder(bool jpegAllowed)
             hot = _recent.Any(e => now - e.At <= HotWindowMs && Overlap(e.Rect, r) * 2 >= r.Area);
             _recent.Add((r, now));
         }
-        if (_jpeg && hot && !forceLossless && OperatingSystem.IsWindowsVersionAtLeast(6, 1))
+        var png = PngEncoder.Encode(bgrx, r.W, r.H, stride, alpha: false);
+        // JPEG len pre „živé“ a obrazovo zložité oblasti (fotky, video); text a plochy farieb sú v PNG menšie a ostré
+        if (_jpeg && hot && !forceLossless && png.Length * 8.0 / r.Area > ComplexBitsPerPixel
+            && OperatingSystem.IsWindowsVersionAtLeast(6, 1))
         {
             try
             {
                 var jpg = EncodeJpeg(bgrx, r.W, r.H, stride);
-                _lossy.Add(r);
-                _lastLossyAt = now;
-                JpegBytes += jpg.Length; JpegCount++;
-                return ("image/jpeg", jpg);
+                if (jpg.Length * 10 < png.Length * 7)
+                {
+                    _lossy.Add(r);
+                    _lastLossyAt = now;
+                    JpegBytes += jpg.Length; JpegCount++;
+                    return ("image/jpeg", jpg);
+                }
             }
             catch (Exception) { /* bez GDI+ ostaneme pri PNG */ }
         }
-        var png = PngEncoder.Encode(bgrx, r.W, r.H, stride, alpha: false);
         PngBytes += png.Length; PngCount++;
         return ("image/png", png);
     }

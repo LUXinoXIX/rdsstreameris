@@ -49,7 +49,7 @@ const ERRORS: Record<number, string> = {
 const FAILSAFE_CAD = [0xffe3, 0xffe9, 0xffff]; // Ctrl, Alt, Delete
 
 // Okno RemoteApp tak, ako ho posiela portál (inštrukcia rsx-windows). show: 2 minimalizované, 3 maximalizované, 5 zobrazené.
-interface RemoteWindow { id: number; owner: number; title: string; show: number; x: number; y: number; w: number; h: number; style: number; ex: number }
+interface RemoteWindow { id: number; owner: number; title: string; show: number; x: number; y: number; w: number; h: number; style: number; ex: number; known?: boolean }
 const WS_EX_TOOLWINDOW = 0x80;
 const WIN_CMD = { activate: 1, minimize: 2, maximize: 3, restore: 4, close: 5 } as const;
 // Hlavné okno aplikácie: bez vlastníka, nie pomocné (tooltip, menu), s titulkom.
@@ -155,6 +155,11 @@ export default function AppSession() {
       winsRef.current = list;
       const mains = list.filter(isMainWindow);
       window.clearTimeout(endTimer.current);
+      // prvé okno aplikácie v tejto karte: daj ho navrch (v zdieľanom spojení ho môžu prekrývať okná iných kariet)
+      if (mains.length > 0 && !seenMainWindow.current && document.visibilityState === 'visible') {
+        const top = mains.find((w) => w.show !== 2);
+        if (top) tunnel.sendMessage('rsx-win', WIN_CMD.activate, top.id);
+      }
       if (mains.length > 0) seenMainWindow.current = true;
       else if (seenMainWindow.current) {
         // Všetky okná aplikácie sa zavreli: aplikácia skončila (nie chyba spojenia).
@@ -188,7 +193,9 @@ export default function AppSession() {
       if (!g) return;
       g.clearRect(0, 0, w, h);
       if (!maskLayers) return;
+      // mimo okien tejto aplikácie je všetko čierne (portál tam neposiela zmeny, ostali by staré pixely)
       g.fillStyle = '#000';
+      g.fillRect(0, 0, w, h);
       for (const [x, y, lw, lh, mine] of maskLayers) {
         if (mine) g.clearRect(x, y, lw, lh); else g.fillRect(x, y, lw, lh);
       }
@@ -420,7 +427,8 @@ export default function AppSession() {
     if (clientRef.current) tunnelRef.current?.sendMessage('rsx-win', cmd, w.id);
   };
   const mainWindows = wins.filter(isMainWindow);
-  const listWindows = [...mainWindows, ...wins.filter((w) => isDialog(w) && w.title !== '')];
+  // dialógy len tie, o ktorých server vie, že patria tejto aplikácii (nie cudzie okná relácie)
+  const listWindows = [...mainWindows, ...wins.filter((w) => isDialog(w) && w.known)];
   const allMinimized = mainWindows.length > 0 && mainWindows.every((w) => w.show === 2);
   const focusWindow = (w: RemoteWindow) => windowCommand(w.show === 2 ? WIN_CMD.restore : WIN_CMD.activate, w);
   const mainWindow = mainWindows.length === 1 ? mainWindows[0] : undefined;
