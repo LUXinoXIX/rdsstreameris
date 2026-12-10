@@ -154,6 +154,36 @@ static void rsx_send_work_area(rsxContext* ctx)
 	UINT rc = ctx->rail->ClientSystemParam(ctx->rail, &sp);
 	LeaveCriticalSection(&ctx->input_lock);
 	WLog_INFO(RSX_TAG, "RAIL work area %" PRIu32 "x%" PRIu32 " -> 0x%08" PRIx32, gdi->width, gdi->height, rc);
+
+	/* Maximalizované okná sa po zmene pracovnej plochy (napr. celá obrazovka) samé neprispôsobia –
+	 * ostali by v starej veľkosti v rohu. Obnovíme a znova maximalizujeme tie, ktoré nesedia. */
+	UINT32 ids[16];
+	size_t n = 0;
+	EnterCriticalSection(&ctx->win_lock);
+	for (size_t i = 0; i < ARRAYSIZE(ctx->windows) && n < ARRAYSIZE(ids); i++)
+	{
+		const struct rsxWindow* w = &ctx->windows[i];
+		if (!w->used || w->show != 3 /* SW_SHOWMAXIMIZED */)
+			continue;
+		const INT64 dw = (INT64)w->w - (INT64)gdi->width, dh = (INT64)w->h - (INT64)gdi->height;
+		if (dw > 32 || dw < -8 || dh > 64 || dh < -64)
+			ids[n++] = (UINT32)w->id;
+	}
+	LeaveCriticalSection(&ctx->win_lock);
+	if (n == 0 || !ctx->rail->ClientSystemCommand)
+		return;
+	EnterCriticalSection(&ctx->input_lock);
+	for (size_t i = 0; i < n; i++)
+	{
+		RAIL_SYSCOMMAND_ORDER sc = { 0 };
+		sc.windowId = ids[i];
+		sc.command = SC_RESTORE;
+		(void)ctx->rail->ClientSystemCommand(ctx->rail, &sc);
+		sc.command = SC_MAXIMIZE;
+		(void)ctx->rail->ClientSystemCommand(ctx->rail, &sc);
+		WLog_INFO(RSX_TAG, "RAIL window 0x%08" PRIx32 " re-maximized for new work area", ids[i]);
+	}
+	LeaveCriticalSection(&ctx->input_lock);
 }
 
 /* ---------------- Grafika ---------------- */

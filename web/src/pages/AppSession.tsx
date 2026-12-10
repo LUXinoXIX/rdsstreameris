@@ -90,6 +90,7 @@ export default function AppSession() {
   // 'starting' = pripojené, ale okno aplikácie ešte nie je (Windows sa prihlasuje); 'shown' = okno je; 'slow' = vypršal limit
   const [appStage, setAppStage] = useState<'starting' | 'shown' | 'slow'>('starting');
   const windowInfo = useRef(false);
+  const knownApp = useRef(false);
   const start = () => {
     userDisconnect.current = false;
     setMessage('');
@@ -142,6 +143,7 @@ export default function AppSession() {
     tunnelRef.current = tunnel;
     seenMainWindow.current = false;
     windowInfo.current = false;
+    knownApp.current = false;
     setAppStage('starting');
     window.clearTimeout(endTimer.current);
     setWins([]);
@@ -160,7 +162,10 @@ export default function AppSession() {
       drawMask();
       setWins(list);
       winsRef.current = list;
-      const mains = list.filter(isMainWindow);
+      // Keď server vie povedať, ktoré okná patria tejto aplikácii, rátame len tie (v relácii bývajú aj pomocné
+      // okná Windows bez identifikácie – kvôli nim by sa koniec aplikácie nikdy nerozpoznal).
+      if (list.some((w) => w.known)) knownApp.current = true;
+      const mains = list.filter((w) => isMainWindow(w) && (!knownApp.current || w.known));
       window.clearTimeout(endTimer.current);
       // prvé okno aplikácie v tejto karte: daj ho navrch (v zdieľanom spojení ho môžu prekrývať okná iných kariet)
       if (mains.length > 0 && !seenMainWindow.current && document.visibilityState === 'visible') {
@@ -248,7 +253,7 @@ export default function AppSession() {
     // Aplikácia sa zavrela, ak sme jej okno už videli a teraz žiadne nemá (alebo práve beží odpočet ukončenia).
     // Server po zatvorení poslednej aplikácie reláciu hneď odhlási, takže spojenie skončí skôr než odpočet.
     let startTimer: number | undefined;
-    const appClosed = () => seenMainWindow.current && !winsRef.current.some(isMainWindow);
+    const appClosed = () => seenMainWindow.current && !winsRef.current.some((w) => isMainWindow(w) && (!knownApp.current || w.known));
     const markEnded = () => {
       window.clearTimeout(endTimer.current);
       userDisconnect.current = true;
@@ -469,7 +474,7 @@ export default function AppSession() {
   const windowCommand = (cmd: number, w: RemoteWindow) => {
     if (clientRef.current) tunnelRef.current?.sendMessage('rsx-win', cmd, w.id);
   };
-  const mainWindows = wins.filter(isMainWindow);
+  const mainWindows = wins.filter((w) => isMainWindow(w) && (!knownApp.current || w.known));
   // dialógy len tie, o ktorých server vie, že patria tejto aplikácii (nie cudzie okná relácie)
   const listWindows = [...mainWindows, ...wins.filter((w) => isDialog(w) && w.known)];
   const allMinimized = mainWindows.length > 0 && mainWindows.every((w) => w.show === 2);

@@ -194,6 +194,11 @@ public sealed class SharedRdp
                     if (w.Deleted) { _windows.Remove(w.Id); _windowApp.Remove(w.Id); }
                     else
                     {
+                        // Server môže okno nakresliť skôr, než pošle jeho polohu – také kreslenie by filter kariet
+                        // zahodil (prázdne okno). Po každej zmene okna preto pošleme jeho oblasť z framebuffra znova.
+                        if (w.Show != 0 && w.Show != 2 && w.W > 0 && w.H > 0
+                            && (!_windows.TryGetValue(w.Id, out var old) || old.X != w.X || old.Y != w.Y || old.W != w.W || old.H != w.H || old.Show != w.Show))
+                            foreach (var v in _viewers) v.AddDirty(new DirtyRect(Math.Max(0, w.X), Math.Max(0, w.Y), w.W, w.H));
                         bool isNew = !_windows.ContainsKey(w.Id);
                         _windows[w.Id] = w;
                         // dočasné priradenie novému oknu podľa práve spustenej aplikácie (kým server nepošle AppId)
@@ -207,8 +212,14 @@ public sealed class SharedRdp
                     return;
                 case RdpWindowApp a:
                     {
+                        // Okno priradíme aplikácii portálu podľa .exe; systémové okná Windows sú „cudzie“ (zakryjú sa).
+                        // Neznámy program (napr. aplikácia spustená cez spúšťač s iným .exe) ostane neznámy a zobrazí sa.
                         var match = MatchApp(a);
-                        _windowApp[a.Id] = match ?? "";
+                        if (match != null) _windowApp[a.Id] = match;
+                        else if (IsSystemWindow(a)) _windowApp[a.Id] = "";
+                        else if (_windowApp.TryGetValue(a.Id, out var prev) && prev == "") _windowApp.Remove(a.Id);
+                        if (_windows.TryGetValue(a.Id, out var aw) && aw.W > 0 && aw.H > 0)
+                            foreach (var v in _viewers) v.AddDirty(new DirtyRect(Math.Max(0, aw.X), Math.Max(0, aw.Y), aw.W, aw.H));
                         _log.LogInformation("Okno {Id:X8}: aplikácia {AppId} ({Image}) → {Portal}", a.Id, a.AppId, a.ProcessImage, match ?? "iná");
                         MarkWindowsChanged();
                         return;
@@ -230,6 +241,21 @@ public sealed class SharedRdp
             }
             foreach (var v in _viewers) v.Post(ev);
         }
+    }
+
+    private static readonly HashSet<string> SystemProcesses = new(StringComparer.OrdinalIgnoreCase)
+    {
+        "explorer.exe", "rdpinit.exe", "rdpshell.exe", "rdpclip.exe", "ctfmon.exe", "TextInputHost.exe", "SearchHost.exe",
+        "StartMenuExperienceHost.exe", "ShellExperienceHost.exe", "ApplicationFrameHost.exe", "dwm.exe", "csrss.exe",
+        "sihost.exe", "taskhostw.exe", "RuntimeBroker.exe", "SystemSettings.exe", "LogonUI.exe",
+    };
+
+    /// <summary>Okno patrí shellu alebo službám Windows v relácii (nie žiadnej aplikácii portálu).</summary>
+    private static bool IsSystemWindow(RdpWindowApp a)
+    {
+        static string Exe(string p) => p.Trim().Trim('"').Replace('/', '\\').Split('\\').Last();
+        if (a.AppId.StartsWith("Microsoft.Windows.", StringComparison.OrdinalIgnoreCase)) return true;
+        return SystemProcesses.Contains(Exe(a.ProcessImage)) || SystemProcesses.Contains(Exe(a.AppId));
     }
 
     /// <summary>Priradí okno k aplikácii portálu podľa názvu .exe (AppId alebo názov procesu zo servera).</summary>

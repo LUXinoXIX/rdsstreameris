@@ -114,6 +114,11 @@ try {
   // maximalizácia a obnovenie tlačidlami v lište portálu
   const barButton = (text) => page.locator('.session-bar button', { hasText: text }).first();
   await step('07-maximalizovane', () => barButton('Maximalizovať').click({ timeout: 5000 }), 4000);
+  // maximalizované okno a zväčšenie plochy (ako prechod na celú obrazovku) – okno má vyplniť novú plochu
+  await step('07b-maximalizovane-vacsia-plocha', () => page.setViewportSize({ width: 1600, height: 1000 }), 7000);
+  const fullStats = await statsNow();
+  note(`maximalizované po zväčšení plochy: ${fullStats} => ${parseFloat(fullStats) > 90 ? 'OK – okno vyplnilo plochu' : 'CHYBA – okno nevyplnilo novú plochu'}`);
+  await step('07c-spat-mensia-plocha', () => page.setViewportSize({ width: 1280, height: 800 }), 7000);
   await step('08-obnovene', () => barButton('Obnoviť veľkosť').click({ timeout: 5000 }), 4000);
   // minimalizácia tlačidlom v lište – má sa ukázať „Minimalizované“ s tlačidlom Obnoviť
   await step('09-minimalizovane-lista', () => barButton('Minimalizovať').click({ timeout: 5000 }), 4000);
@@ -186,6 +191,23 @@ try {
   await step('19-zatvorenie-jedinej', () => page.keyboard.press('Alt+F4'), 8000);
   const ended2 = await page.locator('.overlay', { hasText: 'Aplikácia bola ukončená' }).count();
   note(`po zatvorení jedinej aplikácie: ${await state()}, názov karty: ${await page.title()} => ${ended2 ? 'OK – banner ukončenej aplikácie' : 'CHYBA – chýba banner ukončenej aplikácie'}`);
+
+  // scenár z praxe: znova spustiť → odpojiť → iná aplikácia → zavrieť → znova Poznámkový blok (okno nesmie byť prázdne)
+  const relaunch = page.locator('.overlay button', { hasText: 'Spustiť znova' });
+  if (await relaunch.count()) await step('20-znova-po-ukonceni', () => relaunch.first().click(), 25000);
+  note(`znova po ukončení: ${await state()}, plátno ${await statsNow()}`);
+  await step('21-odpojene', () => barButton('Odpojiť').click({ timeout: 5000 }), 3000);
+  await page.goto(`${base}/app/charmap`);
+  await page.waitForTimeout(25000);
+  await shot(page, '22-ina-aplikacia');
+  note(`iná aplikácia po odpojení: ${await state()}`);
+  await page.mouse.click(250, 114);
+  await step('23-ina-aplikacia-zatvorena', () => page.keyboard.press('Alt+F4'), 8000);
+  await page.goto(`${base}/app/notepad`);
+  await page.waitForTimeout(25000);
+  await shot(page, '24-notepad-znova');
+  const st24 = await statsNow();
+  note(`Poznámkový blok znova: ${await state()}, plátno ${st24} => ${parseFloat(st24) > 15 ? 'OK – okno je nakreslené' : 'CHYBA – okno je prázdne'}`);
 
   ok = true;
 } catch (e) {
