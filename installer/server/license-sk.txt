@@ -1,0 +1,28 @@
+﻿RSX Portál – licenčné podmienky a komponenty tretích strán
+==========================================================
+
+Tento inštalátor nasadí RSX Portál (webový portál na spúšťanie RemoteApp aplikácií
+v prehliadači) na Windows Server.
+
+Pred inštaláciou berte na vedomie:
+
+1. RDS licencie: Na serveri musí byť rola RD Session Host a platné licencie RDS CAL
+   (na používateľa alebo zariadenie). Portál ich nenahrádza a nerieši ich aktiváciu.
+
+2. Licencie aplikácií: Publikované aplikácie (napr. Microsoft 365 Apps) musia mať licenciu
+   povoľujúcu prevádzku na terminálovom serveri (zdieľaná aktivácia a pod.).
+
+3. Prvá verzia (MVP) je určená na testovanie. Pred ostrou prevádzkou si overte
+   zálohy, certifikát a nastavenia bezpečnosti (AppLocker/WDAC, GPO).
+
+Komponenty tretích strán
+------------------------
+- FreeRDP 3 – Apache License 2.0, https://www.freerdp.com/ (natívne RDP jadro)
+- OpenSSL 3 – Apache License 2.0; zlib – zlib License; cJSON – MIT License
+- Microsoft Visual C++ Runtime – súčasť balíka podľa licencie Microsoft Visual Studio
+- guacamole-common-js – Apache License 2.0
+- .NET 10 runtime (súčasť balíka, self-contained) – MIT License
+- React – MIT License; qrcode – MIT License
+- Inno Setup – Inno Setup License
+
+Kliknutím na „Súhlasím“ potvrdzujete, že ste si tieto podmienky prečítali.
