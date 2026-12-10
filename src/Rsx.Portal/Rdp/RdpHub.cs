@@ -390,6 +390,8 @@ public sealed class RdpViewer
     internal void Post(RdpEvent ev) { _events.Writer.TryWrite(ev); _signal.Release(); }
     internal void Complete() { _events.Writer.TryComplete(); _signal.Release(); }
     internal void MarkWindowsChanged() { Interlocked.Exchange(ref _windowsChanged, 1); _signal.Release(); }
+    /// <summary>Prebudí odosielanie obrazu (napr. prehliadač potvrdil snímok).</summary>
+    public void Wake() { if (_signal.CurrentCount == 0) _signal.Release(); }
 
     /// <summary>Vráti JSON so zoznamom okien, ak sa od posledného volania zmenili; inak null.</summary>
     public string? TakeWindowsJson() => Interlocked.Exchange(ref _windowsChanged, 0) == 1 ? Shared.WindowsJsonFor(this) : null;
