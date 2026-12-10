@@ -316,7 +316,7 @@ try {
   const popup = page.context().waitForEvent('page', { timeout: 8000 }).catch(() => null);
   await barButton('Menu').click({ timeout: 5000 });
   const portal = await popup;
-  if (portal) await portal.waitForLoadState().catch(() => {});
+  if (portal) { await portal.waitForURL((u) => u.protocol !== 'about:', { timeout: 8000 }).catch(() => {}); await portal.waitForLoadState().catch(() => {}); }
   note(`tlačidlo Menu: ${portal ? `OK – otvorená karta portálu ${new URL(portal.url()).pathname}` : 'CHYBA – karta portálu sa neotvorila'}`);
   if (portal) { await shot(portal, '25-menu-portal'); await portal.close(); }
 
