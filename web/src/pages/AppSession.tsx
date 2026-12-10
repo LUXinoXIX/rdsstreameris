@@ -57,6 +57,8 @@ const isMainWindow = (w: RemoteWindow) => w.owner === 0 && !(w.ex & WS_EX_TOOLWI
 // Dialóg aplikácie (Uložiť ako, otázky…): má vlastníka a titulok. RemoteApp server štýl titulkového pruhu
 // neposiela vždy (napr. otázka „Uložiť zmeny?“ má len WS_POPUP|WS_SYSMENU), preto rozhoduje titulok.
 const isDialog = (w: RemoteWindow) => w.owner !== 0 && !(w.ex & WS_EX_TOOLWINDOW) && w.title !== '';
+// Ako dlho po pripojení čakáme na prvé okno aplikácie (dovtedy úvodná plocha namiesto prihlasovania Windows).
+const APP_START_TIMEOUT_MS = 90000;
 // Po zatvorení posledného okna počkáme chvíľu (aplikácia môže hneď otvoriť ďalšie okno).
 const APP_END_GRACE_MS = 3000;
 
@@ -85,6 +87,9 @@ export default function AppSession() {
   const tunnelRef = useRef<any>(null);
   const seenMainWindow = useRef(false);
   const endTimer = useRef<number | undefined>(undefined);
+  // 'starting' = pripojené, ale okno aplikácie ešte nie je (Windows sa prihlasuje); 'shown' = okno je; 'slow' = vypršal limit
+  const [appStage, setAppStage] = useState<'starting' | 'shown' | 'slow'>('starting');
+  const windowInfo = useRef(false);
   const start = () => {
     userDisconnect.current = false;
     setMessage('');
@@ -136,6 +141,8 @@ export default function AppSession() {
     clientRef.current = client;
     tunnelRef.current = tunnel;
     seenMainWindow.current = false;
+    windowInfo.current = false;
+    setAppStage('starting');
     window.clearTimeout(endTimer.current);
     setWins([]);
     winsRef.current = [];
@@ -160,7 +167,8 @@ export default function AppSession() {
         const top = mains.find((w) => w.show !== 2);
         if (top) tunnel.sendMessage('rsx-win', WIN_CMD.activate, top.id);
       }
-      if (mains.length > 0) seenMainWindow.current = true;
+      windowInfo.current = true;
+      if (mains.length > 0) { seenMainWindow.current = true; setAppStage('shown'); }
       else if (seenMainWindow.current) {
         // Všetky okná aplikácie sa zavreli: aplikácia skončila (nie chyba spojenia).
         endTimer.current = window.setTimeout(() => {
@@ -239,6 +247,7 @@ export default function AppSession() {
 
     // Aplikácia sa zavrela, ak sme jej okno už videli a teraz žiadne nemá (alebo práve beží odpočet ukončenia).
     // Server po zatvorení poslednej aplikácie reláciu hneď odhlási, takže spojenie skončí skôr než odpočet.
+    let startTimer: number | undefined;
     const appClosed = () => seenMainWindow.current && !winsRef.current.some(isMainWindow);
     const markEnded = () => {
       window.clearTimeout(endTimer.current);
@@ -252,7 +261,15 @@ export default function AppSession() {
       if (s === 5 && !userDisconnect.current && appClosed()) { markEnded(); return; }
       if (s >= 2) tunnelOpen = true;
       if (s === 3) connectedOnce = true;
-      if (s === 3) { autoRetries.current = 0; setPhase('connected'); fit(); syncClipboardToRemote(); }
+      if (s === 3) {
+        autoRetries.current = 0; setPhase('connected'); fit(); syncClipboardToRemote();
+        window.clearTimeout(startTimer);
+        startTimer = window.setTimeout(() => {
+          if (clientRef.current !== client || seenMainWindow.current) return;
+          // server okná neohlasuje (starší server) – ukážeme obraz; inak sa aplikácia nespustila včas
+          setAppStage(windowInfo.current ? 'slow' : 'shown');
+        }, APP_START_TIMEOUT_MS);
+      }
       if (s === 5) setPhase((p) => (p === 'error' || p === 'ended' || p === 'reconnecting' ? p : 'disconnected'));
     };
     client.onerror = (status: { code: number; message?: string }) => {
@@ -367,6 +384,7 @@ export default function AppSession() {
       window.clearTimeout(rdpTimer);
       window.clearTimeout(endTimer.current);
       window.clearTimeout(sizeTimer);
+      window.clearTimeout(startTimer);
       ro.disconnect();
       window.removeEventListener('focus', onFocus);
       window.removeEventListener('blur', onBlur);
@@ -549,6 +567,25 @@ export default function AppSession() {
                 <div className="row">
                   {app && <button className="primary" onClick={reconnect}>{errCode === 0x0209 ? 'Pripojiť sem' : 'Skúsiť znova'}</button>}
                   <button onClick={() => (location.href = '/')}>Späť na portál</button>
+                </div>
+              </>
+            )}
+          </div>
+        </div>
+      )}
+      {phase === 'connected' && appStage !== 'shown' && (
+        <div className="overlay splash">
+          <div className="overlay-card">
+            {app && <div className="overlay-app"><AppIcon icon={app.icon} name={app.name} size={56} /><span>{app.name}</span></div>}
+            {appStage === 'starting' ? (
+              <><div className="spinner" /><p>Spúšťam {app?.name ?? 'aplikáciu'}…</p></>
+            ) : (
+              <>
+                <h3>Aplikácia sa nespustila</h3>
+                <p>{app?.name ?? 'Aplikácia'} sa ani po dlhšom čase neotvorila. Skúste ju spustiť znova; ak problém trvá, kontaktujte správcu.</p>
+                <div className="row">
+                  <button className="primary" onClick={() => { disconnect(); manualStart(); }}>Spustiť znova</button>
+                  <button onClick={() => setAppStage('shown')}>Zobraziť obrazovku servera</button>
                 </div>
               </>
             )}
