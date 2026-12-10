@@ -65,6 +65,7 @@ public sealed class SharedRdp
     private readonly Dictionary<uint, string> _windowApp = new();     // id okna → id aplikácie portálu ("" = cudzia aplikácia)
     private readonly Dictionary<string, AppDefinition> _apps = new(); // aplikácie spustené v tomto spojení
     private readonly List<(string AppId, long At)> _launches = new();  // nedávne spustenia (dočasné priradenie okien)
+    private readonly Dictionary<uint, string> _windowLaunch = new();  // id okna → aplikácia spustená tesne pred ním (len na zakrytie)
     private readonly List<AppDefinition> _pendingExec = new();         // spustiť po pripojení
     private uint[] _zOrder = Array.Empty<uint>();
     private RdpPointer? _pointer;
@@ -74,6 +75,8 @@ public sealed class SharedRdp
     // Záložná kontrola celého obrazu (zmeny mimo invalid regiónu FreeRDP); hlavná cesta sú hlásenia z EndPaint.
     private const int ScanIntervalMs = 1000;
     private const long LaunchWindowMs = 20_000;
+    // Okno programu, ktorý nevieme priradiť podľa .exe (napr. spúšťač), patrí na zakrytie aplikácii spustenej pred ním.
+    private const long LaunchAttributionMs = 180_000;
 
     public string Key { get; }
     public RdpSession Session { get; }
@@ -191,7 +194,7 @@ public sealed class SharedRdp
             switch (ev)
             {
                 case RdpWindow w:
-                    if (w.Deleted) { _windows.Remove(w.Id); _windowApp.Remove(w.Id); }
+                    if (w.Deleted) { _windows.Remove(w.Id); _windowApp.Remove(w.Id); _windowLaunch.Remove(w.Id); }
                     else
                     {
                         // Server môže okno nakresliť skôr, než pošle jeho polohu – také kreslenie by filter kariet
@@ -202,6 +205,7 @@ public sealed class SharedRdp
                         bool isNew = !_windows.ContainsKey(w.Id);
                         _windows[w.Id] = w;
                         // dočasné priradenie novému oknu podľa práve spustenej aplikácie (kým server nepošle AppId)
+                        if (isNew && w.Owner == 0 && LaunchFor() is { } launched) _windowLaunch[w.Id] = launched;
                         if (isNew && w.Owner == 0 && !_windowApp.ContainsKey(w.Id))
                         {
                             var recent = _launches.LastOrDefault(l => Environment.TickCount64 - l.At < LaunchWindowMs);
@@ -286,10 +290,42 @@ public sealed class SharedRdp
         foreach (var w in _windows.Values)
         {
             if (w.Show == 0 || w.Show == 2 || w.W <= 0 || w.H <= 0) continue;
-            var a = AppOfLocked(w.Id);
+            var a = MaskAppOfLocked(w.Id);
             if (a == null || a == v.App.Id) list.Add(new DirtyRect(w.X, w.Y, w.W, w.H));
         }
         return list;
+    }
+
+    /// <summary>
+    /// Aplikácia, ktorej nové okno pravdepodobne patrí: posledná nedávno spustená, ktorá ešte nemá vlastné okno
+    /// (inak jednoducho posledná spustená).
+    /// </summary>
+    private string? LaunchFor()
+    {
+        var now = Environment.TickCount64;
+        string? latest = null;
+        for (int i = _launches.Count - 1; i >= 0; i--)
+        {
+            var l = _launches[i];
+            if (now - l.At > LaunchAttributionMs) break;
+            latest ??= l.AppId;
+            bool hasWindow = _windows.Values.Any(w => w.Owner == 0 && w.Show != 0 && MaskAppOfLocked(w.Id) == l.AppId);
+            if (!hasWindow) return l.AppId;
+        }
+        return latest;
+    }
+
+    /// <summary>Aplikácia okna na účely zakrytia: podľa .exe, inak podľa spustenia, po ktorom sa okno objavilo.</summary>
+    private string? MaskAppOfLocked(uint id)
+    {
+        var a = AppOfLocked(id);
+        if (a != null) return a;
+        for (int guard = 0; guard < 16 && _windows.TryGetValue(id, out var w); guard++)
+        {
+            if (w.Owner == 0) break;
+            id = w.Owner;
+        }
+        return _windowLaunch.TryGetValue(id, out var l) ? l : null;
     }
 
     /// <summary>Aplikácia okna: vlastnené okná (dialógy, menu) patria aplikácii vlastníka. null = neznáma.</summary>
@@ -312,7 +348,7 @@ public sealed class SharedRdp
     {
         lock (_gate)
         {
-            bool Mine(RdpWindow w) { var a = AppOfLocked(w.Id); return a == null || a == viewer.App.Id; }
+            bool Mine(RdpWindow w) { var a = MaskAppOfLocked(w.Id); return a == null || a == viewer.App.Id; }
             var all = _windows.Values.ToList();
             var mine = all.Where(Mine)
                 .Where(w => w.Show == 2 || (w.Show != 0 && w.W > 0 && w.H > 0))

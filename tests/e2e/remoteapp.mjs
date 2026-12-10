@@ -120,6 +120,12 @@ try {
   const fullStats = await statsNow();
   note(`maximalizované po zväčšení plochy: ${fullStats} => ${parseFloat(fullStats) > 90 ? 'OK – okno vyplnilo plochu' : 'CHYBA – okno nevyplnilo novú plochu'}`);
   await step('07c-spat-mensia-plocha', () => page.setViewportSize({ width: 1280, height: 800 }), 7000);
+  // úzke okno: horná lišta sa nesmie orezať (tlačidlá ostanú ako ikony)
+  await step('07d-uzke-okno', () => page.setViewportSize({ width: 700, height: 800 }), 3000);
+  const barFit = await page.evaluate(() => { const b = document.querySelector('.session-bar'); return b ? `${b.scrollWidth}/${b.clientWidth}` : '?'; });
+  const [bw, bc] = barFit.split('/').map(Number);
+  note(`lišta v úzkom okne: ${barFit} => ${bw <= bc + 1 ? 'OK – lišta sa zmestí' : 'CHYBA – lišta je orezaná'}`);
+  await step('07e-spat-sirsie', () => page.setViewportSize({ width: 1280, height: 800 }), 5000);
   await step('08-obnovene', () => barButton('Obnoviť veľkosť').click({ timeout: 5000 }), 4000);
   // minimalizácia tlačidlom v lište – má sa ukázať „Minimalizované“ s tlačidlom Obnoviť
   await step('09-minimalizovane-lista', () => barButton('Minimalizovať').click({ timeout: 5000 }), 4000);
@@ -133,6 +139,33 @@ try {
   await page2.waitForTimeout(25000);
   await shot(page2, '11-druha-karta');
   note(`druhá karta: ${await state(page2)}`);
+  // presúvanie okna v druhej karte – v pozadí sa nesmie ukázať Poznámkový blok z prvej karty
+  const masked = async () => page2.evaluate(() => {
+    // podiel viditeľných (nečiernych) pixelov po zakrytí maskou: vykreslíme obraz a masku do jedného plátna
+    const cs = [...document.querySelectorAll('.display canvas')];
+    const display = cs.filter((c) => !c.classList.contains('window-mask')).sort((a, b) => b.width * b.height - a.width * a.height)[0];
+    const mask = document.querySelector('.display canvas.window-mask');
+    if (!display) return -1;
+    const o = document.createElement('canvas'); o.width = display.width; o.height = display.height;
+    const g = o.getContext('2d'); g.drawImage(display, 0, 0); if (mask) g.drawImage(mask, 0, 0);
+    const d = g.getImageData(0, 0, o.width, o.height).data; let t = 0, l = 0;
+    for (let i = 0; i < d.length; i += 16) { t++; if (d[i] + d[i + 1] + d[i + 2] > 30) l++; }
+    return Math.round(1000 * l / Math.max(1, t)) / 10;
+  });
+  await page2.bringToFront();
+  await page2.waitForTimeout(1500);
+  const before = await masked();
+  await page2.keyboard.press('Alt+Space'); await page2.waitForTimeout(600); await page2.keyboard.press('m'); await page2.waitForTimeout(400);
+  let worst = before;
+  for (let i = 0; i < 30; i++) {
+    await page2.keyboard.press('ArrowRight'); await page2.keyboard.press('ArrowDown');
+    if (i % 5 === 4) { worst = Math.max(worst, await masked()); }
+  }
+  await shot(page2, '11b-presuvanie-okna');
+  await page2.keyboard.press('Enter');
+  await page2.waitForTimeout(1500);
+  const after = await masked();
+  note(`presúvanie okna v druhej karte: pred ${before} %, najviac počas ${worst} %, po ${after} % viditeľného => ${worst <= Math.max(before, after) + 8 ? 'OK – pozadie ostalo zakryté' : 'CHYBA – počas presúvania vidno inú aplikáciu'}`);
   await page.bringToFront();
   await page.waitForTimeout(3000);
   await shot(page, '12-prva-karta-po-druhej');
@@ -192,6 +225,9 @@ try {
   await step('19-zatvorenie-jedinej', () => page.keyboard.press('Alt+F4'), 8000);
   const ended2 = await page.locator('.overlay', { hasText: 'Aplikácia bola ukončená' }).count();
   note(`po zatvorení jedinej aplikácie: ${await state()}, názov karty: ${await page.title()} => ${ended2 ? 'OK – banner ukončenej aplikácie' : 'CHYBA – chýba banner ukončenej aplikácie'}`);
+  // banner musí byť naozaj navrchu (nie zakrytý čiernou maskou okien)
+  const onTop = await page.evaluate(() => { const el = document.elementFromPoint(innerWidth / 2, innerHeight / 2); return !!el?.closest('.overlay'); });
+  note(`banner navrchu: ${onTop ? 'OK – banner je viditeľný' : 'CHYBA – banner je zakrytý'}`);
 
   // scenár z praxe: znova spustiť → odpojiť → iná aplikácia → zavrieť → znova Poznámkový blok (okno nesmie byť prázdne)
   const relaunch = page.locator('.overlay button', { hasText: 'Spustiť znova' });
@@ -209,6 +245,14 @@ try {
   await shot(page, '24-notepad-znova');
   const st24 = await statsNow();
   note(`Poznámkový blok znova: ${await state()}, plátno ${st24} => ${parseFloat(st24) > 15 ? 'OK – okno je nakreslené' : 'CHYBA – okno je prázdne'}`);
+
+  // tlačidlo Menu otvorí (alebo prepne na) kartu portálu
+  const popup = page.context().waitForEvent('page', { timeout: 8000 }).catch(() => null);
+  await barButton('Menu').click({ timeout: 5000 });
+  const portal = await popup;
+  if (portal) await portal.waitForLoadState().catch(() => {});
+  note(`tlačidlo Menu: ${portal ? `OK – otvorená karta portálu ${new URL(portal.url()).pathname}` : 'CHYBA – karta portálu sa neotvorila'}`);
+  if (portal) { await shot(portal, '25-menu-portal'); await portal.close(); }
 
   ok = true;
 } catch (e) {

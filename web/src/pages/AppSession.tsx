@@ -481,11 +481,22 @@ export default function AppSession() {
   const focusWindow = (w: RemoteWindow) => windowCommand(w.show === 2 ? WIN_CMD.restore : WIN_CMD.activate, w);
   const mainWindow = mainWindows.length === 1 ? mainWindows[0] : undefined;
   const closeTab = () => { window.close(); window.setTimeout(() => { location.href = '/'; }, 300); };
+  // Späť do menu portálu: prepne na kartu portálu, z ktorej sa aplikácia spustila (pomenovaná „rsx-portal“).
+  // Ak už neexistuje, otvorí menu v novej karte; ak prehliadač nové okno nepovolí, menu otvorí v tejto karte.
+  const goToMenu = () => {
+    const w = window.open('', PORTAL_WINDOW);
+    if (!w) { location.href = '/'; return; }
+    try { if (w.location.href === 'about:blank') w.location.href = '/'; } catch { /* iný pôvod – necháme tak */ }
+    w.focus();
+  };
   const live = phase === 'connected';
 
   return (
     <div className={'session' + (fullscreen ? ' fullscreen' : '')}>
       <div className="session-bar" data-windows={mainWindows.map((w) => w.title).join(' | ')}>
+        <button className="ghost small bar-btn menu-btn" onClick={goToMenu} title="Späť do menu portálu s aplikáciami" aria-label="Späť do menu">
+          <BarIcon d={ICON.menu} /><span className="label">Menu</span>
+        </button>
         {app && <AppIcon icon={app.icon} name={app.name} size={20} />}
         <span className="session-title">{app?.name ?? '…'}</span>
         <span className={'dot ' + phase} />
@@ -503,21 +514,21 @@ export default function AppSession() {
         <div className="spacer" />
         {phase === 'connected' && mainWindow && (
           <>
-            <button className="ghost small" onClick={() => windowCommand(WIN_CMD.minimize, mainWindow)} title="Minimalizovať okno aplikácie">Minimalizovať</button>
+            <BarButton icon={ICON.minimize} label="Minimalizovať" title="Minimalizovať okno aplikácie" onClick={() => windowCommand(WIN_CMD.minimize, mainWindow)} />
             {mainWindow.show === 3
-              ? <button className="ghost small" onClick={() => windowCommand(WIN_CMD.restore, mainWindow)} title="Obnoviť pôvodnú veľkosť okna">Obnoviť veľkosť</button>
-              : <button className="ghost small" onClick={() => windowCommand(WIN_CMD.maximize, mainWindow)} title="Roztiahnuť okno na celú kartu">Maximalizovať</button>}
+              ? <BarButton icon={ICON.restore} label="Obnoviť veľkosť" title="Obnoviť pôvodnú veľkosť okna" onClick={() => windowCommand(WIN_CMD.restore, mainWindow)} />
+              : <BarButton icon={ICON.maximize} label="Maximalizovať" title="Roztiahnuť okno na celú kartu" onClick={() => windowCommand(WIN_CMD.maximize, mainWindow)} />}
           </>
         )}
-        {app?.upload && <button className="ghost small" disabled={!live} onClick={() => fileInput.current?.click()} title="Nahrať súbor na disk Môj počítač – prenos">Nahrať súbor</button>}
-        <button className="ghost small" disabled={!live} onClick={sendCad} title="Odoslať Ctrl+Alt+Del (napr. zmena hesla, správca úloh)">Ctrl+Alt+Del</button>
-        <button className="ghost small" onClick={toggleFullscreen} title="Celá obrazovka (zachytí aj klávesy ako Alt+Tab)">{fullscreen ? 'Ukončiť celú obrazovku' : 'Celá obrazovka'}</button>
+        {app?.upload && <BarButton icon={ICON.upload} label="Nahrať súbor" title="Nahrať súbor na disk Môj počítač – prenos" disabled={!live} onClick={() => fileInput.current?.click()} />}
+        <BarButton icon={ICON.keys} label="Ctrl+Alt+Del" title="Odoslať Ctrl+Alt+Del (napr. zmena hesla, správca úloh)" disabled={!live} onClick={sendCad} />
+        <BarButton icon={fullscreen ? ICON.exitFull : ICON.full} label={fullscreen ? 'Ukončiť celú obrazovku' : 'Celá obrazovka'} title="Celá obrazovka (zachytí aj klávesy ako Alt+Tab)" onClick={toggleFullscreen} />
         {live || phase === 'connecting' || phase === 'reconnecting'
-          ? <button className="ghost small" onClick={disconnect} title="Odpojiť (aplikácia na serveri beží ďalej)">Odpojiť</button>
+          ? <BarButton icon={ICON.disconnect} label="Odpojiť" title="Odpojiť (aplikácia na serveri beží ďalej)" onClick={disconnect} />
           : phase !== 'checking' && phase !== 'confirm' && (
             phase === 'ended'
-              ? <button className="ghost small" onClick={reconnect} title={`Spustiť ${app?.name ?? 'aplikáciu'} znova`}>Spustiť znova</button>
-              : <button className="ghost small" onClick={reconnect} title="Pripojiť znova">Pripojiť</button>)}
+              ? <BarButton icon={ICON.play} label="Spustiť znova" title={`Spustiť ${app?.name ?? 'aplikáciu'} znova`} onClick={reconnect} />
+              : <BarButton icon={ICON.play} label="Pripojiť" title="Pripojiť znova" onClick={reconnect} />)}
         <input ref={fileInput} type="file" multiple hidden onChange={(e) => e.target.files && uploadFiles(e.target.files)} />
       </div>
       <div
@@ -537,10 +548,12 @@ export default function AppSession() {
               <>
                 {app && <div className="overlay-app"><AppIcon icon={app.icon} name={app.name} size={48} /><span>{app.name}</span></div>}
                 <h3>Aplikácia bola ukončená</h3>
-                <p>V tejto karte bola spustená aplikácia <b>{app?.name ?? ''}</b>. Zavreli ste jej okno, takže sa ukončila. Môžete ju spustiť znova alebo zavrieť túto kartu.</p>
+                <p>V tejto karte bola spustená aplikácia <b>{app?.name ?? ''}</b>. Zavreli ste jej okno, takže sa ukončila.</p>
+                <p><b>Túto kartu prehliadača môžete zavrieť.</b> Ak aplikáciu ešte potrebujete, spustite ju znova.</p>
                 <div className="row">
                   <button className="primary" onClick={reconnect}>Spustiť znova</button>
                   <button onClick={closeTab}>Zavrieť kartu</button>
+                  <button onClick={goToMenu}>Späť do menu</button>
                 </div>
               </>
             )}
@@ -571,7 +584,7 @@ export default function AppSession() {
                 <p>{message}</p>
                 <div className="row">
                   {app && <button className="primary" onClick={reconnect}>{errCode === 0x0209 ? 'Pripojiť sem' : 'Skúsiť znova'}</button>}
-                  <button onClick={() => (location.href = '/')}>Späť na portál</button>
+                  <button onClick={goToMenu}>Späť do menu</button>
                 </div>
               </>
             )}
@@ -614,5 +627,38 @@ export default function AppSession() {
       )}
       {toast && <div className="toast">{toast}</div>}
     </div>
+  );
+}
+
+// meno karty portálu (nastavuje main.tsx), aby sa na ňu dalo z karty aplikácie prepnúť
+const PORTAL_WINDOW = 'rsx-portal';
+
+const ICON = {
+  menu: 'M4 6h16M4 12h16M4 18h16',
+  minimize: 'M5 18h14',
+  maximize: 'M5 5h14v14H5z',
+  restore: 'M8 8h11v11H8zM5 16V5h11',
+  upload: 'M12 16V4M7 9l5-5 5 5M5 20h14',
+  keys: 'M3 7h18v10H3zM7 11h.01M11 11h.01M15 11h.01M8 14h8',
+  full: 'M4 9V4h5M20 9V4h-5M4 15v5h5M20 15v5h-5',
+  exitFull: 'M9 4v5H4M15 4v5h5M9 20v-5H4M15 20v-5h5',
+  disconnect: 'M10 17l-5-5 5-5M5 12h11M14 4h5v16h-5',
+  play: 'M7 4l12 8-12 8z',
+};
+
+function BarIcon({ d }: { d: string }) {
+  return (
+    <svg className="bar-icon" width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
+      <path d={d} />
+    </svg>
+  );
+}
+
+/** Tlačidlo hornej lišty: ikona a popis; v úzkom okne ostane len ikona (popis je v tooltipe). */
+function BarButton({ icon, label, title, onClick, disabled }: { icon: string; label: string; title: string; onClick: () => void; disabled?: boolean }) {
+  return (
+    <button className="ghost small bar-btn" disabled={disabled} onClick={onClick} title={title} aria-label={label}>
+      <BarIcon d={icon} /><span className="label">{label}</span>
+    </button>
   );
 }

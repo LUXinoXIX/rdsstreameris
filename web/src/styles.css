@@ -87,15 +87,24 @@ button.wide { width: 100%; justify-content: center; margin-top: 8px; }
 .session-bar { height: 34px; display: flex; align-items: center; gap: 8px; padding: 0 8px; background: var(--card); border-bottom: 2px solid var(--accent); font-size: 13px; }
 .session.fullscreen .session-bar { position: absolute; top: -30px; left: 0; right: 0; z-index: 10; transition: top .15s; opacity: .97; }
 .session.fullscreen .session-bar:hover { top: 0; }
-.session-title { font-weight: 600; }
+.session-title { font-weight: 600; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; min-width: 0; flex-shrink: 1; }
+.session-status { white-space: nowrap; }
+.session-bar > * { flex-shrink: 0; }
+.session-bar > .session-title, .session-bar > .window-list { flex-shrink: 1; min-width: 0; }
+.bar-btn { display: inline-flex; align-items: center; gap: 5px; white-space: nowrap; }
+.bar-icon { flex: none; }
+/* Užšie okno: tlačidlá len s ikonou (popis v tooltipe), potom skryjeme aj stav a zoznam okien */
+@media (max-width: 1100px) { .session-bar .bar-btn .label { display: none; } .session-bar .menu-btn .label { display: inline; } }
+@media (max-width: 720px) { .session-bar .session-status, .session-bar .menu-btn .label { display: none; } }
+@media (max-width: 560px) { .session-bar .window-list { display: none; } }
 .session-status { color: var(--muted); font-size: 12px; }
 .session-bar button:disabled { opacity: .45; cursor: default; }
 .dot { width: 8px; height: 8px; border-radius: 50%; background: var(--muted); }
 .dot.connected { background: var(--ok); } .dot.error { background: var(--danger); } .dot.connecting { background: var(--warn); }
 .display { flex: 1; overflow: hidden; position: relative; display: flex; align-items: flex-start; justify-content: center; }
 .display.drag { outline: 3px dashed var(--accent); outline-offset: -6px; }
-.overlay { position: absolute; inset: 34px 0 0 0; display: grid; place-items: center; background: rgba(0,0,0,.55); }
-.overlay-card { background: var(--card); border-radius: 12px; padding: 24px; max-width: 440px; text-align: center; }
+.overlay { position: absolute; inset: 34px 0 0 0; display: grid; place-items: center; background: rgba(0,0,0,.55); z-index: 15; }
+.overlay-card { background: var(--card); border-radius: 12px; padding: 24px; max-width: 440px; margin: 0 16px; text-align: center; }
 .overlay-card .row { justify-content: center; }
 .spinner { width: 34px; height: 34px; margin: 0 auto 8px; border: 3px solid var(--border); border-top-color: var(--accent); border-radius: 50%; animation: spin 1s linear infinite; }
 @keyframes spin { to { transform: rotate(360deg); } }
