@@ -13,7 +13,7 @@ namespace Rsx.Portal.Rdp;
 /// Natívna RDP brána: WebSocket tunel kompatibilný s guacamole-common-js, ale RDP rieši priamo
 /// knižnica FreeRDP v procese portálu (bez guacd, bez Linuxu/WSL). Obraz sa posiela ako PNG dlaždice.
 /// </summary>
-public sealed partial class NativeTunnelHandler(TunnelRegistry registry, DataPaths paths, ILogger<NativeTunnelHandler> log)
+public sealed partial class NativeTunnelHandler(TunnelRegistry registry, DataPaths paths, RdpHub hub, ILogger<NativeTunnelHandler> log)
 {
     public const int StatusServerError = 0x0200;
     public const int StatusUpstreamError = 0x0203;
@@ -28,12 +28,6 @@ public sealed partial class NativeTunnelHandler(TunnelRegistry registry, DataPat
     /// Rozlíši bežné ukončenie relácie (kód ERRINFO zo servera) od chyby, aby prehliadač neukazoval „Spojenie zlyhalo“,
     /// keď používateľ len zavrel aplikáciu. Vráti 0, ak ide o obyčajné odpojenie.
     /// </summary>
-    /// <summary>Zoznam okien pre lištu v prehliadači (len viditeľné alebo minimalizované okná s rozmerom).</summary>
-    internal static string WindowsJson(IEnumerable<RdpWindow> windows) =>
-        System.Text.Json.JsonSerializer.Serialize(windows
-            .Where(w => w.Show == 2 || (w.Show != 0 && w.W > 0 && w.H > 0))
-            .Select(w => new { id = w.Id, owner = w.Owner, title = w.Title, show = w.Show, x = w.X, y = w.Y, w = w.W, h = w.H, style = w.Style, ex = w.ExStyle }));
-
     internal static (int Code, string Message) ClassifyEnd(uint errInfo) => errInfo switch
     {
         0x00000002 or 0x0000000C => (StatusSessionClosed, "app-ended"),            // RPC_INITIATED_LOGOFF, LOGOFF_BY_USER
@@ -44,7 +38,6 @@ public sealed partial class NativeTunnelHandler(TunnelRegistry registry, DataPat
 
     private const int BlobChunk = 6144; // bajtov pred base64
     private const int MaxOutstandingSyncs = 3;
-    private const int ScanIntervalMs = 200;
 
     [GeneratedRegex("[^A-Za-z0-9._-]")]
     private static partial Regex UnsafeChars();
@@ -60,7 +53,8 @@ public sealed partial class NativeTunnelHandler(TunnelRegistry registry, DataPat
             "RSX-Portal", app.Drive ? sys.DriveName : null, app.Drive ? drivePath : null);
     }
 
-    public async Task RunAsync(HttpContext http, AppDefinition app, SystemSettings sys, UserIdentity user, string password, ConnectionRequest req, PortalDb db)
+    /// <param name="shareKey">Karty s rovnakým kľúčom (to isté prihlásenie do portálu) zdieľajú jedno RDP spojenie.</param>
+    public async Task RunAsync(HttpContext http, AppDefinition app, SystemSettings sys, UserIdentity user, string password, ConnectionRequest req, PortalDb db, string shareKey)
     {
         using var ws = await http.WebSockets.AcceptWebSocketAsync("guacamole");
         var sendLock = new SemaphoreSlim(1, 1);
@@ -101,8 +95,16 @@ public sealed partial class NativeTunnelHandler(TunnelRegistry registry, DataPat
             Directory.CreateDirectory(Path.Combine(drivePath, "Download"));
         }
 
-        RdpSession session;
-        try { session = new RdpSession(); }
+        RdpViewer viewer;
+        try
+        {
+            viewer = hub.Attach($"{shareKey}|{sys.RdpHost}:{sys.RdpPort}|{user.RdpDomain}\\{user.RdpUsername}", app, s =>
+            {
+                log.LogInformation("RDP {App}/{User}: pripájam na {Host}:{Port} ({Security}), RemoteApp {Alias}, {W}x{H}",
+                    app.Id, user.RdpUsername, sys.RdpHost, sys.RdpPort, sys.RdpSecurity, app.Alias, req.Width, req.Height);
+                s.Start(BuildOptions(app, sys, user, password, req, drivePath));
+            });
+        }
         catch (Exception ex) when (ex is DllNotFoundException or EntryPointNotFoundException or InvalidOperationException)
         {
             log.LogError(ex, "Natívna knižnica rsxrdp/FreeRDP nie je dostupná");
@@ -112,11 +114,11 @@ public sealed partial class NativeTunnelHandler(TunnelRegistry registry, DataPat
             return;
         }
 
+        var session = viewer.Session;
         registry.Add(tunnel);
         var started = DateTimeOffset.UtcNow;
         db.Audit(user.Username, tunnel.ClientIp, "app.connect", app.Name);
         int outstandingSyncs = 0;
-        long lastScan = 0;
         // Diagnostika (len pri premennej RSX_FB_DUMP_DIR): každých 10 s uloží celý framebuffer ako PNG.
         var fbDumpDir = Environment.GetEnvironmentVariable("RSX_FB_DUMP_DIR");
         long lastDump = Environment.TickCount64;
@@ -127,16 +129,11 @@ public sealed partial class NativeTunnelHandler(TunnelRegistry registry, DataPat
         var keys = new KeyMapper();
         var uploads = new Dictionary<string, FileStream>();
         var clipStreams = new Dictionary<string, StringBuilder>();
-        var windows = new Dictionary<uint, RdpWindow>();
-        bool windowsDirty = false;
         FileSystemWatcher? watcher = null;
 
         try
         {
             await Send(new GuacInstruction("", tunnel.Id).ToString());
-            log.LogInformation("RDP {App}/{User}: pripájam na {Host}:{Port} ({Security}), RemoteApp {Alias}, {W}x{H}",
-                app.Id, user.RdpUsername, sys.RdpHost, sys.RdpPort, sys.RdpSecurity, app.Alias, req.Width, req.Height);
-            session.Start(BuildOptions(app, sys, user, password, req, drivePath));
 
             // ---------- Prehliadač → RDP ----------
             var upstream = Task.Run(async () =>
@@ -170,12 +167,16 @@ public sealed partial class NativeTunnelHandler(TunnelRegistry registry, DataPat
                                 break;
                             case "mouse":
                                 if (a.Count >= 3 && int.TryParse(a[0], out var mx) && int.TryParse(a[1], out var my) && int.TryParse(a[2], out var mb))
+                                {
+                                    if (mb != 0) viewer.Shared.SetPrimary(viewer);
                                     session.Mouse(mx, my, mb);
+                                }
                                 break;
                             case "key":
                                 if (a.Count >= 2 && int.TryParse(a[0], out var keysym))
                                 {
                                     bool down = a[1] == "1";
+                                    viewer.Shared.SetPrimary(viewer);
                                     var act = keys.Map(keysym, down);
                                     if (act != null) session.Key(act.Value, down);
                                 }
@@ -226,6 +227,10 @@ public sealed partial class NativeTunnelHandler(TunnelRegistry registry, DataPat
                                 if (a.Count >= 2 && int.TryParse(a[0], out var wcmd) && uint.TryParse(a[1], out var wid) && wcmd is >= 1 and <= 5)
                                     session.WindowCommand(wid, wcmd);
                                 break;
+                            case "rsx-focus":
+                                // karta dostala fokus: sťahovanie a tlač pôjdu do nej
+                                viewer.Shared.SetPrimary(viewer);
+                                break;
                             case "disconnect":
                                 return;
                         }
@@ -236,7 +241,7 @@ public sealed partial class NativeTunnelHandler(TunnelRegistry registry, DataPat
             // ---------- RDP → prehliadač ----------
             var downstream = Task.Run(async () =>
             {
-                var events = session.Events;
+                var events = viewer.Events;
                 while (!ct.IsCancellationRequested)
                 {
                     // udalosti (bez čakania)
@@ -257,11 +262,6 @@ public sealed partial class NativeTunnelHandler(TunnelRegistry registry, DataPat
                                 }
                             case RdpPointer p:
                                 await SendCursor(p);
-                                break;
-                            case RdpWindow win:
-                                if (win.Deleted) windows.Remove(win.Id);
-                                else windows[win.Id] = win;
-                                windowsDirty = true;
                                 break;
                             case RdpState st when st.State == 1:
                                 everConnected = true;
@@ -287,11 +287,8 @@ public sealed partial class NativeTunnelHandler(TunnelRegistry registry, DataPat
                         }
                     }
                     if (events.Completion.IsCompleted) return;
-                    if (windowsDirty)
-                    {
-                        windowsDirty = false;
-                        await SendI("rsx-windows", WindowsJson(windows.Values));
-                    }
+                    var windowsJson = viewer.TakeWindowsJson();
+                    if (windowsJson != null) await SendI("rsx-windows", windowsJson);
 
                     // obraz
                     if (Volatile.Read(ref outstandingSyncs) < MaxOutstandingSyncs)
@@ -311,12 +308,7 @@ public sealed partial class NativeTunnelHandler(TunnelRegistry registry, DataPat
                             }
                             catch (Exception ex) { log.LogWarning(ex, "FB dump zlyhal"); }
                         }
-                        if (Environment.TickCount64 - lastScan >= ScanIntervalMs)
-                        {
-                            lastScan = Environment.TickCount64;
-                            session.ScanForChanges();
-                        }
-                        var dirty = session.TakeDirty();
+                        var dirty = viewer.TakeDirty();
                         if (dirty.Count > 0)
                         {
                             var captured = session.Capture(dirty, out _, out _);
@@ -335,7 +327,7 @@ public sealed partial class NativeTunnelHandler(TunnelRegistry registry, DataPat
                             }
                         }
                     }
-                    await session.WaitForChangeAsync(TimeSpan.FromMilliseconds(40), ct);
+                    await viewer.WaitForChangeAsync(TimeSpan.FromMilliseconds(40), ct);
                     await Task.Delay(15, ct); // zlúčenie zmien do jedného snímku
                 }
             }, ct);
@@ -383,6 +375,8 @@ public sealed partial class NativeTunnelHandler(TunnelRegistry registry, DataPat
                 var fw = new FileSystemWatcher(dir) { EnableRaisingEvents = true, IncludeSubdirectories = false };
                 async void OnFile(object? _, FileSystemEventArgs e)
                 {
+                    // pri viacerých kartách súbor prevezme len tá, ktorú používateľ práve používa
+                    if (viewer.Shared.Primary != viewer) return;
                     try
                     {
                         // počkať, kým aplikácia súbor dopíše
@@ -430,7 +424,7 @@ public sealed partial class NativeTunnelHandler(TunnelRegistry registry, DataPat
             watcher?.Dispose();
             foreach (var fs in uploads.Values) fs.Dispose();
             foreach (var a in keys.ReleaseAll()) session.Key(a, false);
-            session.Dispose();
+            hub.Detach(viewer);
             registry.Remove(tunnel.Id);
             db.Audit(user.Username, tunnel.ClientIp, "app.disconnect", $"{app.Name} ({(int)(DateTimeOffset.UtcNow - started).TotalMinutes} min)");
         }

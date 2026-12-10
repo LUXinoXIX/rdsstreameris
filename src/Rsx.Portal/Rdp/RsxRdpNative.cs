@@ -83,6 +83,10 @@ internal static unsafe partial class RsxRdpNative
     [UnmanagedCallConv(CallConvs = new[] { typeof(System.Runtime.CompilerServices.CallConvCdecl) })]
     public static partial void SetClipboard(IntPtr h, string? utf8);
 
+    [LibraryImport(Lib, EntryPoint = "rsx_exec", StringMarshalling = StringMarshalling.Utf8)]
+    [UnmanagedCallConv(CallConvs = new[] { typeof(System.Runtime.CompilerServices.CallConvCdecl) })]
+    public static partial int Exec(IntPtr h, string program, string? args, string? dir);
+
     [LibraryImport(Lib, EntryPoint = "rsx_window_command")]
     [UnmanagedCallConv(CallConvs = new[] { typeof(System.Runtime.CompilerServices.CallConvCdecl) })]
     public static partial void WindowCommand(IntPtr h, uint id, int cmd);

@@ -81,6 +81,7 @@ export default function AppSession() {
   const autoRetries = useRef(0);
   const userDisconnect = useRef(false);
   const [wins, setWins] = useState<RemoteWindow[]>([]);
+  const winsRef = useRef<RemoteWindow[]>([]);
   const tunnelRef = useRef<any>(null);
   const seenMainWindow = useRef(false);
   const endTimer = useRef<number | undefined>(undefined);
@@ -137,14 +138,21 @@ export default function AppSession() {
     seenMainWindow.current = false;
     window.clearTimeout(endTimer.current);
     setWins([]);
+    winsRef.current = [];
     // Zoznam okien aplikácie posiela portál vlastnou inštrukciou; ostatné spracuje Guacamole klient.
     const guacInstruction = tunnel.oninstruction;
     tunnel.oninstruction = (opcode: string, args: string[]) => {
       if (opcode !== 'rsx-windows') { guacInstruction?.(opcode, args); return; }
       if (clientRef.current !== client) return;
       let list: RemoteWindow[] = [];
-      try { list = JSON.parse(args[0] ?? '[]'); } catch { return; }
+      try {
+        const data = JSON.parse(args[0] ?? '{}');
+        list = data.wins ?? [];
+        maskLayers = data.layers ?? null;
+      } catch { return; }
+      drawMask();
       setWins(list);
+      winsRef.current = list;
       const mains = list.filter(isMainWindow);
       window.clearTimeout(endTimer.current);
       if (mains.length > 0) seenMainWindow.current = true;
@@ -164,10 +172,40 @@ export default function AppSession() {
     container.innerHTML = '';
     container.appendChild(el);
 
+    // Maska: pri viacerých aplikáciách v jednom spojení zakryje okná iných aplikácií (každá karta ukazuje len svoje).
+    const mask = document.createElement('canvas');
+    mask.className = 'window-mask';
+    el.appendChild(mask);
+    let maskLayers: number[][] | null = null;
+    const drawMask = () => {
+      const w = display.getWidth(), h = display.getHeight();
+      if (!w || !h) return;
+      if (mask.width !== w || mask.height !== h) { mask.width = w; mask.height = h; }
+      const scale = display.getScale();
+      mask.style.width = `${w * scale}px`;
+      mask.style.height = `${h * scale}px`;
+      const g = mask.getContext('2d');
+      if (!g) return;
+      g.clearRect(0, 0, w, h);
+      if (!maskLayers) return;
+      g.fillStyle = '#000';
+      for (const [x, y, lw, lh, mine] of maskLayers) {
+        if (mine) g.clearRect(x, y, lw, lh); else g.fillRect(x, y, lw, lh);
+      }
+    };
+    // Klik do zakrytej oblasti by aktivoval okno inej aplikácie – takú myš neposielame.
+    const covered = (x: number, y: number) => {
+      if (!maskLayers) return false;
+      const g = mask.getContext('2d');
+      const scale = display.getScale() || 1;
+      return !!g && g.getImageData(Math.floor(x / scale), Math.floor(y / scale), 1, 1).data[3] > 0;
+    };
+
     const fit = () => {
       const w = display.getWidth(), h = display.getHeight();
       if (!w || !h) return;
       display.scale(Math.min(container.clientWidth / w, container.clientHeight / h));
+      drawMask();
     };
     display.onresize = fit;
     display.oncursor = (canvas: HTMLCanvasElement, x: number, y: number) => {
@@ -246,7 +284,14 @@ export default function AppSession() {
 
     // Myš a klávesnica
     const mouse = new Guacamole.Mouse(el);
-    mouse.onEach(['mousedown', 'mousemove', 'mouseup'], (e: any) => client.sendMouseState(e.state, true));
+    let blockedPress = false;
+    mouse.onEach(['mousedown', 'mousemove', 'mouseup'], (e: any) => {
+      const st = e.state;
+      const pressed = st.left || st.middle || st.right;
+      if (e.type === 'mousedown' && covered(st.x, st.y)) blockedPress = true;
+      if (blockedPress) { if (!pressed) blockedPress = false; return; }
+      client.sendMouseState(st, true);
+    });
     const touch = new Guacamole.Mouse.Touchscreen(el);
     touch.onEach(['mousedown', 'mousemove', 'mouseup'], (e: any) => client.sendMouseState(e.state, true));
     const keyboard = new Guacamole.Keyboard(document);
@@ -262,11 +307,21 @@ export default function AppSession() {
     });
     ro.observe(container);
 
-    const onFocus = () => syncClipboardToRemote();
+    // Karta dostala fokus: klávesnica má ísť do okna tejto aplikácie (v zdieľanom spojení môže byť navrchu iná).
+    const activateOwn = () => {
+      if (clientRef.current !== client) return;
+      tunnel.sendMessage('rsx-focus');
+      const top = winsRef.current.find((w) => isMainWindow(w) && w.show !== 2);
+      if (top) tunnel.sendMessage('rsx-win', WIN_CMD.activate, top.id);
+    };
+    const onVisible = () => { if (document.visibilityState === 'visible') activateOwn(); };
+    document.addEventListener('visibilitychange', onVisible);
+    const onFocus = () => { syncClipboardToRemote(); activateOwn(); };
     const onBlur = () => keyboard.reset();
     window.addEventListener('focus', onFocus);
     window.addEventListener('blur', onBlur);
-    el.addEventListener('mouseenter', onFocus);
+    const onEnter = () => syncClipboardToRemote();
+    el.addEventListener('mouseenter', onEnter);
 
     const params = new URLSearchParams({
       app: app.id,
@@ -288,8 +343,9 @@ export default function AppSession() {
       ro.disconnect();
       window.removeEventListener('focus', onFocus);
       window.removeEventListener('blur', onBlur);
+      document.removeEventListener('visibilitychange', onVisible);
       window.removeEventListener('beforeunload', onUnload);
-      el.removeEventListener('mouseenter', onFocus);
+      el.removeEventListener('mouseenter', onEnter);
       keyboard.onkeydown = keyboard.onkeyup = null;
       if (clientRef.current === client) clientRef.current = null;
       client.disconnect();
@@ -373,7 +429,7 @@ export default function AppSession() {
 
   return (
     <div className={'session' + (fullscreen ? ' fullscreen' : '')}>
-      <div className="session-bar">
+      <div className="session-bar" data-windows={mainWindows.map((w) => w.title).join(' | ')}>
         {app && <AppIcon icon={app.icon} name={app.name} size={20} />}
         <span className="session-title">{app?.name ?? '…'}</span>
         <span className={'dot ' + phase} />

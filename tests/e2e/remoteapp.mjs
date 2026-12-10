@@ -34,6 +34,17 @@ try {
   await page.waitForURL(`${base}/`, { timeout: 30000 });
   note('prihlásený');
 
+  // druhá aplikácia pre test viacerých kariet (Mapa znakov – klasická aplikácia s jedným oknom)
+  {
+    const apps = await (await page.request.get(`${base}/api/admin/apps`)).json();
+    const groups = apps.find((a) => a.id === 'notepad')?.allowedGroups ?? [];
+    const r = await page.request.put(`${base}/api/admin/apps/charmap`, {
+      headers: { 'X-RSX': '1' },
+      data: { name: 'Mapa znakov', exePath: 'C:\\Windows\\System32\\charmap.exe', allowedGroups: groups, enabled: true },
+    });
+    note(`druhá aplikácia: ${r.status()} ${(await r.text()).slice(0, 200)}`);
+  }
+
   await page.goto(`${base}/app/notepad`);
   // prvé prihlásenie na čerstvom stroji trvá (Preparing Windows), preto dlhšie čakanie
   let prev = 0;
@@ -65,7 +76,8 @@ try {
     const ov = await p.locator('.overlay').count() ? (await p.locator('.overlay').innerText()).replace(/\s+/g, ' ') : 'žiadny';
     const chips = await p.locator('.window-chip').allInnerTexts().catch(() => []);
     const ctl = await p.locator('.session-bar button').allInnerTexts().catch(() => []);
-    return `stav: ${st}, overlay: ${ov}, okná v lište: [${chips.join(' | ')}], tlačidlá: [${ctl.join(' | ')}]`;
+    const own = await p.locator('.session-bar').getAttribute('data-windows').catch(() => '?');
+    return `stav: ${st}, overlay: ${ov}, hlavné okná: [${own}], okná v lište: [${chips.join(' | ')}], tlačidlá: [${ctl.join(' | ')}]`;
   };
   const step = async (name, fn, wait = 3000) => {
     note(`--- krok ${name}`);
@@ -91,16 +103,22 @@ try {
   const minOverlay = await page.locator('.overlay', { hasText: 'Minimalizované' }).count();
   note(`po minimalizácii: ${minOverlay ? 'OK – prekrytie Minimalizované' : 'CHYBA – prekrytie Minimalizované chýba'}`);
   await step('10-obnovene-z-minimalizacie', () => page.locator('.overlay button', { hasText: 'Obnoviť' }).first().click({ timeout: 5000 }), 4000);
-  // druhá karta s tou istou aplikáciou – prvá karta nesmie spadnúť
+  // druhá karta s inou aplikáciou – beží v tom istom RDP spojení, každá karta má ukázať len svoje okná
   const page2 = await page.context().newPage();
-  await page2.goto(`${base}/app/notepad`);
+  page2.on('console', (m) => note(`karta2 console.${m.type()}: ${m.text()}`));
+  await page2.goto(`${base}/app/charmap`);
   await page2.waitForTimeout(25000);
   await shot(page2, '11-druha-karta');
   note(`druhá karta: ${await state(page2)}`);
+  await page.bringToFront();
+  await page.waitForTimeout(3000);
   await shot(page, '12-prva-karta-po-druhej');
   note(`prvá karta po otvorení druhej: ${await state()}`);
-  await page2.close();
-
+  // písanie v prvej karte má ísť do Poznámkového bloku, nie do Mapy znakov
+  await page.mouse.click(640, 420);
+  await page.keyboard.type(' a tretia');
+  await page.waitForTimeout(2000);
+  await shot(page, '12b-pisanie-prva-karta');
   // zatvorenie aplikácie (Alt+F4, neuložiť) – očakávame „Aplikácia bola ukončená“, nie chybu
   await page.bringToFront();
   await page.mouse.click(640, 420);
@@ -110,6 +128,13 @@ try {
   await shot(page, '15-po-zatvoreni');
   const ended = await page.locator('.overlay', { hasText: 'Aplikácia bola ukončená' }).count();
   note(`po zatvorení aplikácie: ${await state()} => ${ended ? 'OK – čisté ukončenie' : 'CHYBA – neukázalo sa čisté ukončenie'}`);
+  // druhá karta (Mapa znakov) má po zatvorení Poznámkového bloku bežať ďalej
+  await page2.bringToFront();
+  await page2.waitForTimeout(2000);
+  await shot(page2, '15b-druha-karta-po-zatvoreni-prvej');
+  note(`druhá karta po zatvorení prvej aplikácie: ${await state(page2)}`);
+  await page2.close();
+  await page.bringToFront();
 
   // znova spustiť a otestovať minimalizáciu
   const again = page.locator('button', { hasText: 'Spustiť znova' });

@@ -17,6 +17,10 @@ public sealed record RdpPointer(int HotX, int HotY, int Width, int Height, byte[
 public sealed record RdpState(int State, uint Code, string? Message) : RdpEvent;
 /// <summary>Okno RemoteApp (Deleted = zrušené). Show: 0 skryté, 2 minimalizované, 3 maximalizované, 5 zobrazené.</summary>
 public sealed record RdpWindow(bool Deleted, uint Id, uint Owner, uint Style, uint ExStyle, int Show, int X, int Y, int W, int H, string Title) : RdpEvent;
+/// <summary>Identifikácia aplikácie okna (AppId z RemoteApp servera, prípadne názov procesu).</summary>
+public sealed record RdpWindowApp(uint Id, string AppId, string ProcessImage) : RdpEvent;
+/// <summary>Aktívne okno a poradie okien (prvé navrchu); null = server túto časť neposlal.</summary>
+public sealed record RdpZOrder(uint? Active, uint[]? Order) : RdpEvent;
 
 public sealed record DirtyRect(int X, int Y, int W, int H)
 {
@@ -123,6 +127,8 @@ public sealed unsafe class RdpSession : IDisposable
     }
     public void Resize(int w, int h) { if (Connected) RsxRdpNative.Resize(_handle, w, h); }
     public void SetClipboard(string text) => RsxRdpNative.SetClipboard(_handle, text);
+    /// <summary>Spustí ďalšiu RemoteApp v tomto spojení.</summary>
+    public bool Exec(string program, string? args, string? dir) => Connected && RsxRdpNative.Exec(_handle, program, args, dir) == 0;
     /// <summary>1 aktivovať, 2 minimalizovať, 3 maximalizovať, 4 obnoviť, 5 zavrieť.</summary>
     public void WindowCommand(uint id, int cmd) { if (Connected) RsxRdpNative.WindowCommand(_handle, id, cmd); }
     public void Stop() { if (_handle != IntPtr.Zero) RsxRdpNative.Stop(_handle); }
@@ -285,7 +291,29 @@ public sealed unsafe class RdpSession : IDisposable
     {
         var s = From(user);
         if (s == null) return;
-        s._events.Writer.TryWrite(new RdpWindow(op == 1, id, owner, style, exStyle, show, x, y, w, h, Marshal.PtrToStringUTF8(title) ?? ""));
+        var text = Marshal.PtrToStringUTF8(title) ?? "";
+        RdpEvent ev = op switch
+        {
+            2 => ParseAppId(id, text),
+            3 => ParseZOrder(text),
+            _ => new RdpWindow(op == 1, id, owner, style, exStyle, show, x, y, w, h, text),
+        };
+        s._events.Writer.TryWrite(ev);
+    }
+
+    internal static RdpWindowApp ParseAppId(uint id, string text)
+    {
+        int bar = text.IndexOf('|');
+        return bar < 0 ? new RdpWindowApp(id, text, "") : new RdpWindowApp(id, text[..bar], text[(bar + 1)..]);
+    }
+
+    internal static RdpZOrder ParseZOrder(string text)
+    {
+        var parts = text.Split(';', 2);
+        uint? active = parts[0].StartsWith('-') || !uint.TryParse(parts[0], out var a) ? null : a;
+        uint[]? order = parts.Length < 2 || parts[1] == "-" ? null
+            : parts[1].Split(',', StringSplitOptions.RemoveEmptyEntries).Select(v => uint.TryParse(v, out var n) ? n : 0).Where(n => n != 0).ToArray();
+        return new RdpZOrder(active, order);
     }
 
     public void Dispose()

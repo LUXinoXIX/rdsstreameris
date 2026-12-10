@@ -168,7 +168,8 @@ public static class PortalApi
                 q["audio"].Where(s => s != null).Select(s => s!).ToArray(),
                 q["image"].Where(s => s != null).Select(s => s!).DefaultIfEmpty("image/png").ToArray()!,
                 q["timezone"].FirstOrDefault());
-            await handler.RunAsync(http, a, db.GetSettings().System, cred.Value.User, cred.Value.Password, req, db);
+            await handler.RunAsync(http, a, db.GetSettings().System, cred.Value.User, cred.Value.Password, req, db,
+                http.User.FindFirstValue(AuthService.SessionClaim)!);
         }).RequireAuthorization();
     }
 }

@@ -57,6 +57,7 @@ builder.Services.AddSingleton(paths);
 builder.Services.AddSingleton<PortalDb>();
 builder.Services.AddSingleton<CredentialVault>();
 builder.Services.AddSingleton<TunnelRegistry>();
+builder.Services.AddSingleton<Rsx.Portal.Rdp.RdpHub>();
 builder.Services.AddSingleton<Rsx.Portal.Rdp.NativeTunnelHandler>();
 builder.Services.AddSingleton<RadiusClient>();
 builder.Services.AddSingleton<RemoteAppPublisher>();

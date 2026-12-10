@@ -146,3 +146,6 @@ fieldset.checks { border: 1px solid var(--border); border-radius: 8px; display: 
 }
 .window-chip:hover { background: var(--hover, #f2f4f7); }
 .window-chip.minimized { opacity: 0.6; font-style: italic; }
+
+/* Maska okien iných aplikácií nad obrazom relácie (kliky prechádzajú na obraz). */
+.window-mask { position: absolute; left: 0; top: 0; pointer-events: none; z-index: 10; }

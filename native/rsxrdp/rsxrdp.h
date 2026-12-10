@@ -21,7 +21,8 @@ typedef void(RSX_CALL* rsx_resize_cb)(void* user, int32_t w, int32_t h);
 typedef void(RSX_CALL* rsx_clipboard_cb)(void* user, const char* utf8);
 typedef void(RSX_CALL* rsx_pointer_cb)(void* user, int32_t hotx, int32_t hoty, int32_t w, int32_t h, const uint8_t* bgra);
 typedef void(RSX_CALL* rsx_state_cb)(void* user, int32_t state, uint32_t code, const char* message);
-/* Okno RemoteApp: op 0 = nové/zmenené, 1 = zrušené. show = SW_* (0 skryté, 2 minimalizované, 3 maximalizované, 5 zobrazené). */
+/* Okno RemoteApp: op 0 = nové/zmenené, 1 = zrušené, 2 = identifikácia aplikácie (title = "appId|proces"),
+ * 3 = aktívne okno a poradie (title = "aktívne;id1,id2,…", prvé navrchu; "-" = nezmenené). show = SW_* (0 skryté, 2 minimalizované, 3 maximalizované, 5 zobrazené). */
 typedef void(RSX_CALL* rsx_window_cb)(void* user, int32_t op, uint32_t id, uint32_t owner, uint32_t style,
                                       uint32_t exstyle, int32_t show, int32_t x, int32_t y, int32_t w, int32_t h,
                                       const char* title_utf8);
@@ -72,6 +73,8 @@ RSX_API void RSX_CALL rsx_key_unicode(void* h, uint32_t codepoint, int32_t down)
 RSX_API void RSX_CALL rsx_resize(void* h, int32_t width, int32_t height);
 RSX_API void RSX_CALL rsx_set_clipboard(void* h, const char* utf8);
 /* Príkaz pre okno RemoteApp: 1 aktivovať, 2 minimalizovať, 3 maximalizovať, 4 obnoviť, 5 zavrieť. */
+/* Spustí ďalšiu RemoteApp v existujúcom spojení (napr. "||RSX_Word"). 0 = odoslané. */
+RSX_API int32_t RSX_CALL rsx_exec(void* h, const char* program, const char* args, const char* dir);
 RSX_API void RSX_CALL rsx_window_command(void* h, uint32_t id, int32_t cmd);
 RSX_API const char* RSX_CALL rsx_version(void);
 

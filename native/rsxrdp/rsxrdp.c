@@ -564,6 +564,13 @@ static void rsx_window_changed(rdpContext* context, const WINDOW_ORDER_INFO* oi,
 		have = TRUE;
 	}
 	LeaveCriticalSection(&ctx->win_lock);
+	/* ku ktorej aplikácii okno patrí (viac aplikácií v jednom spojení – každá karta ukazuje len svoje okná) */
+	if (have && (f & WINDOW_ORDER_STATE_NEW) && copy.owner == 0 && ctx->rail && ctx->rail->ClientGetAppIdRequest)
+	{
+		RAIL_GET_APPID_REQ_ORDER req = { 0 };
+		req.windowId = (UINT32)copy.id;
+		(void)ctx->rail->ClientGetAppIdRequest(ctx->rail, &req);
+	}
 	if (have && (f & (WINDOW_ORDER_FIELD_OWNER | WINDOW_ORDER_FIELD_STYLE | WINDOW_ORDER_FIELD_TITLE |
 	                  WINDOW_ORDER_FIELD_SHOW | WINDOW_ORDER_FIELD_WND_OFFSET | WINDOW_ORDER_FIELD_WND_SIZE |
 	                  WINDOW_ORDER_STATE_NEW)))
@@ -574,6 +581,69 @@ static void rsx_window_changed(rdpContext* context, const WINDOW_ORDER_INFO* oi,
 		InterlockedExchange(&ctx->recompose_pending, 1);
 		rsx_schedule_refresh(ctx, 250);
 	}
+}
+
+/* op 2: identifikácia aplikácie okna (title = "appId|názov procesu") */
+static void rsx_emit_appid(rsxContext* ctx, UINT32 windowId, const WCHAR* appId, size_t appLen, const WCHAR* image,
+                           size_t imageLen)
+{
+	if (!ctx->cb.on_window)
+		return;
+	char a[600] = { 0 }, i[600] = { 0 }, both[1201] = { 0 };
+	if (appId)
+		(void)ConvertWCharNToUtf8(appId, appLen, a, sizeof(a) - 1);
+	if (image)
+		(void)ConvertWCharNToUtf8(image, imageLen, i, sizeof(i) - 1);
+	(void)_snprintf(both, sizeof(both) - 1, "%s|%s", a, i);
+	WLog_INFO(RSX_TAG, "RAIL window 0x%08" PRIx32 " app id: %s", windowId, both);
+	ctx->cb.on_window(ctx->user, 2, windowId, 0, 0, 0, 0, 0, 0, 0, 0, both);
+}
+
+static UINT rsx_rail_appid_response(RailClientContext* rail, const RAIL_GET_APPID_RESP_ORDER* r)
+{
+	rsxContext* ctx = (rsxContext*)rail->custom;
+	rsx_emit_appid(ctx, r->windowId, r->applicationId, ARRAYSIZE(r->applicationId), NULL, 0);
+	return CHANNEL_RC_OK;
+}
+
+static UINT rsx_rail_appid_response_ex(RailClientContext* rail, const RAIL_GET_APPID_RESP_EX* r)
+{
+	rsxContext* ctx = (rsxContext*)rail->custom;
+	rsx_emit_appid(ctx, r->windowID, r->applicationID, ARRAYSIZE(r->applicationID), r->processImageName,
+	               ARRAYSIZE(r->processImageName));
+	return CHANNEL_RC_OK;
+}
+
+/* op 3: aktívne okno a poradie okien (title = "aktívne;id1,id2,…", prvé je navrchu) */
+static BOOL rsx_monitored_desktop(rdpContext* context, const WINDOW_ORDER_INFO* oi, const MONITORED_DESKTOP_ORDER* md)
+{
+	rsxContext* ctx = ctx_of(context);
+	if (!ctx->cb.on_window || !md)
+		return TRUE;
+	char buf[4096];
+	int n = _snprintf(buf, sizeof(buf) - 1, "%s%" PRIu32 ";",
+	                  (oi->fieldFlags & WINDOW_ORDER_FIELD_DESKTOP_ACTIVE_WND) ? "" : "-",
+	                  (oi->fieldFlags & WINDOW_ORDER_FIELD_DESKTOP_ACTIVE_WND) ? md->activeWindowId : 0);
+	if (n < 0)
+		return TRUE;
+	if ((oi->fieldFlags & WINDOW_ORDER_FIELD_DESKTOP_ZORDER) && md->windowIds)
+	{
+		for (UINT32 k = 0; k < md->numWindowIds && n < (int)sizeof(buf) - 16; k++)
+		{
+			int m = _snprintf(buf + n, sizeof(buf) - 1 - (size_t)n, k ? ",%" PRIu32 : "%" PRIu32, md->windowIds[k]);
+			if (m < 0)
+				break;
+			n += m;
+		}
+	}
+	else
+	{
+		/* bez poradia: zachová sa posledné známe */
+		n += _snprintf(buf + n, sizeof(buf) - 1 - (size_t)n, "-");
+	}
+	buf[sizeof(buf) - 1] = '\0';
+	ctx->cb.on_window(ctx->user, 3, 0, 0, 0, 0, 0, 0, 0, 0, 0, buf);
+	return TRUE;
 }
 
 static BOOL rsx_altsec_order_info(rdpContext* context, UINT8 orderType, const char* orderName)
@@ -778,6 +848,8 @@ static void rsx_on_channel_connected(void* context, const ChannelConnectedEventA
 		rail->ServerHandshake = rsx_rail_server_handshake;
 		rail->ServerHandshakeEx = rsx_rail_server_handshake_ex;
 		rail->ServerExecuteResult = rsx_rail_exec_result;
+		rail->ServerGetAppIdResponse = rsx_rail_appid_response;
+		rail->ServerGetAppidResponseExtended = rsx_rail_appid_response_ex;
 	}
 	else if (strcmp(e->name, CLIPRDR_SVC_CHANNEL_NAME) == 0)
 	{
@@ -1152,6 +1224,7 @@ static BOOL rsx_post_connect(freerdp* instance)
 		context->update->window->WindowCreate = rsx_window_create;
 		context->update->window->WindowUpdate = rsx_window_update;
 		context->update->window->WindowDelete = rsx_window_delete;
+		context->update->window->MonitoredDesktop = rsx_monitored_desktop;
 	}
 	if (context->update->altsec)
 		context->update->altsec->DrawOrderInfo = rsx_altsec_order_info;
@@ -1624,6 +1697,22 @@ RSX_API void RSX_CALL rsx_window_command(void* h, uint32_t id, int32_t cmd)
 	}
 	LeaveCriticalSection(&ctx->input_lock);
 	WLog_INFO(RSX_TAG, "RAIL window 0x%08" PRIx32 " command %" PRId32, id, cmd);
+}
+
+RSX_API int32_t RSX_CALL rsx_exec(void* h, const char* program, const char* args, const char* dir)
+{
+	rsxContext* ctx = (rsxContext*)h;
+	if (!ctx->connected || !ctx->rail || !ctx->rail->ClientExecute || !program)
+		return -1;
+	RAIL_EXEC_ORDER exec = { 0 };
+	exec.RemoteApplicationProgram = program;
+	exec.RemoteApplicationArguments = args;
+	exec.RemoteApplicationWorkingDir = dir;
+	EnterCriticalSection(&ctx->input_lock);
+	const UINT rc = ctx->rail->ClientExecute(ctx->rail, &exec);
+	LeaveCriticalSection(&ctx->input_lock);
+	WLog_INFO(RSX_TAG, "RAIL exec %s -> 0x%08" PRIx32, program, rc);
+	return (int32_t)rc;
 }
 
 RSX_API void RSX_CALL rsx_set_clipboard(void* h, const char* utf8)
