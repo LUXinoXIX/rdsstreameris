@@ -244,7 +244,17 @@ public sealed unsafe class RdpSession : IDisposable
     private static RdpSession? From(IntPtr user) => GCHandle.FromIntPtr(user).Target as RdpSession;
 
     [UnmanagedCallersOnly(CallConvs = new[] { typeof(CallConvCdecl) })]
-    private static void OnPaint(IntPtr user, int x, int y, int w, int h) => From(user)?.AddDirty(new DirtyRect(x, y, w, h));
+    private static void OnPaint(IntPtr user, int x, int y, int w, int h)
+    {
+        var s = From(user);
+        if (s == null) return;
+        Interlocked.Increment(ref s._paints);
+        s.AddDirty(new DirtyRect(x, y, w, h));
+    }
+
+    private long _paints;
+    /// <summary>Počet vykreslení zo servera (meranie výkonu).</summary>
+    public long Paints => Interlocked.Read(ref _paints);
 
     [UnmanagedCallersOnly(CallConvs = new[] { typeof(CallConvCdecl) })]
     private static void OnResize(IntPtr user, int w, int h)
