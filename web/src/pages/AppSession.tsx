@@ -51,12 +51,12 @@ const FAILSAFE_CAD = [0xffe3, 0xffe9, 0xffff]; // Ctrl, Alt, Delete
 // Okno RemoteApp tak, ako ho posiela portál (inštrukcia rsx-windows). show: 2 minimalizované, 3 maximalizované, 5 zobrazené.
 interface RemoteWindow { id: number; owner: number; title: string; show: number; x: number; y: number; w: number; h: number; style: number; ex: number }
 const WS_EX_TOOLWINDOW = 0x80;
-const WS_CAPTION = 0x00C00000;
 const WIN_CMD = { activate: 1, minimize: 2, maximize: 3, restore: 4, close: 5 } as const;
 // Hlavné okno aplikácie: bez vlastníka, nie pomocné (tooltip, menu), s titulkom.
 const isMainWindow = (w: RemoteWindow) => w.owner === 0 && !(w.ex & WS_EX_TOOLWINDOW) && w.title !== '' && w.title !== 'RemoteApp Marker Window';
-// Dialóg aplikácie (Uložiť ako, otázky…): má vlastníka a titulkový pruh.
-const isDialog = (w: RemoteWindow) => w.owner !== 0 && !(w.ex & WS_EX_TOOLWINDOW) && (w.style & WS_CAPTION) === WS_CAPTION;
+// Dialóg aplikácie (Uložiť ako, otázky…): má vlastníka a titulok. RemoteApp server štýl titulkového pruhu
+// neposiela vždy (napr. otázka „Uložiť zmeny?“ má len WS_POPUP|WS_SYSMENU), preto rozhoduje titulok.
+const isDialog = (w: RemoteWindow) => w.owner !== 0 && !(w.ex & WS_EX_TOOLWINDOW) && w.title !== '';
 // Po zatvorení posledného okna počkáme chvíľu (aplikácia môže hneď otvoriť ďalšie okno).
 const APP_END_GRACE_MS = 3000;
 
