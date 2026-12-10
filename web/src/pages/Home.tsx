@@ -6,6 +6,8 @@ import { Logo } from '../lib/branding';
 export function Header({ me }: { me: Me | null }) {
   const logout = async () => {
     await api.post('/api/auth/logout');
+    // ostatné karty (spustené aplikácie) sa hneď dozvedia o odhlásení
+    if (typeof BroadcastChannel !== 'undefined') { const ch = new BroadcastChannel('rsx-auth'); ch.postMessage('logout'); ch.close(); }
     location.href = '/login';
   };
   return (

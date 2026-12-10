@@ -328,7 +328,16 @@ try {
   const portal = await popup;
   if (portal) { await portal.waitForURL((u) => u.protocol !== 'about:', { timeout: 8000 }).catch(() => {}); await portal.waitForLoadState().catch(() => {}); }
   note(`tlačidlo Menu: ${portal ? `OK – otvorená karta portálu ${new URL(portal.url()).pathname}` : 'CHYBA – karta portálu sa neotvorila'}`);
-  if (portal) { await shot(portal, '25-menu-portal'); await portal.close(); }
+  if (portal) {
+    await shot(portal, '25-menu-portal');
+    // odhlásenie v karte portálu: aplikácia v druhej karte sa má hneď odpojiť a ukázať „Boli ste odhlásený“
+    await portal.locator('button', { hasText: 'Odhlásiť' }).first().click({ timeout: 5000 }).catch((e) => note(`Odhlásiť: ${e}`));
+    await page.waitForTimeout(5000);
+    await shot(page, '26-po-odhlaseni');
+    const lo = await page.locator('.overlay', { hasText: 'Boli ste odhlásený' }).count();
+    note(`po odhlásení v inej karte: ${await state()} => ${lo ? 'OK – aplikácia odpojená, výzva na prihlásenie' : 'CHYBA – aplikácia ostala pripojená'}`);
+    await portal.close();
+  }
 
   ok = true;
 } catch (e) {

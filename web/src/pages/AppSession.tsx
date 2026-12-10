@@ -19,11 +19,11 @@ interface AppInfo {
   native: boolean;
 }
 
-type Phase = 'checking' | 'confirm' | 'connecting' | 'reconnecting' | 'connected' | 'disconnected' | 'ended' | 'error';
+type Phase = 'checking' | 'confirm' | 'connecting' | 'reconnecting' | 'connected' | 'disconnected' | 'ended' | 'loggedOut' | 'error';
 
 const PHASE_LABEL: Record<Phase, string> = {
   checking: 'Načítavam', confirm: 'Čaká na potvrdenie', connecting: 'Pripájam', reconnecting: 'Obnovujem spojenie',
-  connected: 'Pripojené', disconnected: 'Odpojené', ended: 'Aplikácia ukončená', error: 'Chyba spojenia',
+  connected: 'Pripojené', disconnected: 'Odpojené', ended: 'Aplikácia ukončená', loggedOut: 'Odhlásené', error: 'Chyba spojenia',
 };
 
 // Kódy, pri ktorých sa po prerušení už fungujúceho spojenia pokúsime automaticky pripojiť znova.
@@ -151,6 +151,7 @@ export default function AppSession() {
     // Zoznam okien aplikácie posiela portál vlastnou inštrukciou; ostatné spracuje Guacamole klient.
     const guacInstruction = tunnel.oninstruction;
     tunnel.oninstruction = (opcode: string, args: string[]) => {
+      if (opcode === 'rsx-logout') { if (clientRef.current === client) loggedOut(); return; }
       if (opcode === 'sync') (window as unknown as { __rsxSyncs?: number }).__rsxSyncs = ((window as unknown as { __rsxSyncs?: number }).__rsxSyncs ?? 0) + 1; // počet snímok (meranie v teste)
       if (opcode !== 'rsx-windows') { guacInstruction?.(opcode, args); return; }
       if (clientRef.current !== client) return;
@@ -468,11 +469,29 @@ export default function AppSession() {
     setPhase('disconnected');
   };
 
-  const reconnect = manualStart;
+  // Pred novým pripojením overíme prihlásenie – po odhlásení presmeruje na prihlásenie (a potom späť sem).
+  const reconnect = () => { api.get('/api/session-status').then(manualStart, () => {}); };
+  // Odhlásenie z portálu (v tejto alebo inej karte) alebo vypršané prihlásenie: aplikácia sa odpojí.
+  const loggedOut = () => {
+    userDisconnect.current = true;
+    const c = clientRef.current;
+    clientRef.current = null;
+    c?.disconnect();
+    setPhase('loggedOut');
+  };
+  const loggedOutRef = useRef(loggedOut);
+  loggedOutRef.current = loggedOut;
+  useEffect(() => {
+    if (typeof BroadcastChannel === 'undefined') return;
+    const ch = new BroadcastChannel(AUTH_CHANNEL);
+    ch.onmessage = (e) => { if (e.data === 'logout') loggedOutRef.current(); };
+    return () => ch.close();
+  }, []);
+  const signIn = () => { location.href = '/login?next=' + encodeURIComponent(location.pathname); };
   // Názov karty ukáže stav, aby bolo vidieť aj v pruhu kariet, čo v ktorej karte bolo spustené.
   useEffect(() => {
     if (!app) return;
-    document.title = phase === 'ended' ? `Ukončené – ${app.name}` : phase === 'disconnected' || phase === 'error' ? `Odpojené – ${app.name}` : app.name;
+    document.title = phase === 'ended' ? `Ukončené – ${app.name}` : phase === 'loggedOut' ? `Odhlásené – ${app.name}` : phase === 'disconnected' || phase === 'error' ? `Odpojené – ${app.name}` : app.name;
   }, [phase, app]);
   const windowCommand = (cmd: number, w: RemoteWindow) => {
     if (clientRef.current) tunnelRef.current?.sendMessage('rsx-win', cmd, w.id);
@@ -568,6 +587,18 @@ export default function AppSession() {
                 </div>
               </>
             )}
+            {phase === 'loggedOut' && (
+              <>
+                {app && <div className="overlay-app"><AppIcon icon={app.icon} name={app.name} size={48} /><span>{app.name}</span></div>}
+                <h3>Boli ste odhlásený</h3>
+                <p>Z portálu ste sa odhlásili alebo vaše prihlásenie vypršalo, preto sa aplikácia <b>{app?.name ?? ''}</b> v tejto karte odpojila.</p>
+                <p>Na serveri beží ďalej. Po prihlásení môžete pokračovať tam, kde ste skončili.</p>
+                <div className="row">
+                  <button className="primary" onClick={signIn}>Prihlásiť sa</button>
+                  <button onClick={closeTab}>Zavrieť kartu</button>
+                </div>
+              </>
+            )}
             {phase === 'confirm' && (
               <>
                 <h3>Máte otvorenú reláciu v inom klientovi</h3>
@@ -643,6 +674,8 @@ export default function AppSession() {
 
 // meno karty portálu (nastavuje main.tsx), aby sa na ňu dalo z karty aplikácie prepnúť
 const PORTAL_WINDOW = 'rsx-portal';
+// kanál medzi kartami portálu: odhlásenie v jednej karte odpojí aplikácie vo všetkých
+const AUTH_CHANNEL = 'rsx-auth';
 
 const ICON = {
   menu: 'M4 6h16M4 12h16M4 18h16',

@@ -81,8 +81,11 @@ public static class PortalApi
             Results.Ok(await auth.CompleteEnrollmentAsync(http, req))).RequireRateLimiting("login");
         app.MapPost("/api/auth/change-password", async (HttpContext http, AuthService auth, ChangePasswordRequest req, CancellationToken ct) =>
             Results.Ok(await auth.ChangeExpiredPasswordAsync(http, req, ct))).RequireRateLimiting("login");
-        app.MapPost("/api/auth/logout", async (HttpContext http, AuthService auth) =>
+        app.MapPost("/api/auth/logout", async (HttpContext http, AuthService auth, TunnelRegistry tunnels) =>
         {
+            // aplikácie otvorené v iných kartách sa odpoja (na serveri bežia ďalej ako odpojená relácia)
+            var sid = http.User.FindFirstValue(AuthService.SessionClaim);
+            if (sid != null) tunnels.KillSession(sid);
             await auth.SignOutAsync(http);
             return Results.Ok();
         });

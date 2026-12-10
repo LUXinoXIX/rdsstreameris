@@ -13,7 +13,7 @@ namespace Rsx.Portal.Rdp;
 /// Natívna RDP brána: WebSocket tunel kompatibilný s guacamole-common-js, ale RDP rieši priamo
 /// knižnica FreeRDP v procese portálu (bez guacd, bez Linuxu/WSL). Obraz sa posiela ako PNG dlaždice.
 /// </summary>
-public sealed partial class NativeTunnelHandler(TunnelRegistry registry, DataPaths paths, RdpHub hub, ILogger<NativeTunnelHandler> log)
+public sealed partial class NativeTunnelHandler(TunnelRegistry registry, DataPaths paths, RdpHub hub, CredentialVault vault, ILogger<NativeTunnelHandler> log)
 {
     public const int StatusServerError = 0x0200;
     public const int StatusUpstreamError = 0x0203;
@@ -64,7 +64,8 @@ public sealed partial class NativeTunnelHandler(TunnelRegistry registry, DataPat
             Username = user.Username,
             AppId = app.Id,
             AppName = app.Name,
-            ClientIp = http.Connection.RemoteIpAddress?.ToString()
+            ClientIp = http.Connection.RemoteIpAddress?.ToString(),
+            SessionId = shareKey,
         };
         using var linked = CancellationTokenSource.CreateLinkedTokenSource(tunnel.Cts.Token, http.RequestAborted);
         var ct = linked.Token;
@@ -77,8 +78,22 @@ public sealed partial class NativeTunnelHandler(TunnelRegistry registry, DataPat
         }
         Task SendI(string opcode, params string[] args) => Send(new GuacInstruction(opcode, args).ToString());
 
+        // Odhlásenie: karta dostane správu „boli ste odhlásený“ ešte pred zatvorením spojenia.
+        async Task SendLoggedOut()
+        {
+            if (ws.State != WebSocketState.Open || !await sendLock.WaitAsync(1000)) return;
+            try
+            {
+                foreach (var i in new[] { new GuacInstruction("rsx-logout"), new GuacInstruction("error", "Boli ste odhlásený z portálu.", StatusClientUnauthorized.ToString()) })
+                    await ws.SendAsync(Encoding.UTF8.GetBytes(i.ToString()), WebSocketMessageType.Text, true, CancellationToken.None);
+            }
+            catch { }
+            finally { sendLock.Release(); }
+        }
+
         async Task Close(int status)
         {
+            if (tunnel.LoggedOut) await SendLoggedOut();
             try
             {
                 if (ws.State == WebSocketState.Open)
@@ -122,7 +137,7 @@ public sealed partial class NativeTunnelHandler(TunnelRegistry registry, DataPat
         // meranie výkonu obrazu (zapisuje sa do logu pri odpojení)
         long frames = 0, encodeTicks = 0, encodeMaxTicks = 0, rttCount = 0, rttTotal = 0, rttMax = 0;
         long secAt = Environment.TickCount64, secPaints = session.Paints, secFrames = 0, maxPaintsPerSec = 0, maxFramesPerSec = 0;
-        long copiesSent = 0, scrollsDetected = 0;
+        long copiesSent = 0, scrollsDetected = 0, lastVaultCheck = Environment.TickCount64;
         var shadow = new FrameShadow(); // čo má prehliadač na obrazovke (rozpoznanie posunu)
         double rttEma = -1;
         long lastInputAt = 0, inCount = 0, inTotal = 0, inMax = 0; // vstup (klik, kláves, koliesko) → odoslaný snímok
@@ -309,6 +324,12 @@ public sealed partial class NativeTunnelHandler(TunnelRegistry registry, DataPat
                         }
                     }
                     if (events.Completion.IsCompleted) return;
+                    // používanie aplikácie predlžuje prihlásenie; ak ho už niet (odhlásenie, reštart služby), spojenie končí
+                    if (Environment.TickCount64 - lastVaultCheck >= 30_000)
+                    {
+                        lastVaultCheck = Environment.TickCount64;
+                        if (!vault.Touch(shareKey)) { tunnel.LoggedOut = true; tunnel.Cts.Cancel(); return; }
+                    }
                     if (Environment.TickCount64 - secAt >= 1000)
                     {
                         // najvyšší počet vykreslení zo servera a odoslaných snímok za sekundu
