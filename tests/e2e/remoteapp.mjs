@@ -77,7 +77,8 @@ try {
     const cs = [...document.querySelectorAll('canvas')];
     let total = 0, lit = 0;
     for (const c of cs) {
-      if (!c.width || !c.height) continue;
+      // maska okien ostatných aplikácií je väčšinou priehľadná – do merania obrazu nepatrí
+      if (!c.width || !c.height || c.classList.contains('window-mask')) continue;
       const d = c.getContext('2d')?.getImageData(0, 0, c.width, c.height).data;
       if (!d) continue;
       for (let i = 0; i < d.length; i += 16) { total++; if (d[i] + d[i + 1] + d[i + 2] > 30) lit++; }
