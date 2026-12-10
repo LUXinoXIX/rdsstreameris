@@ -326,7 +326,9 @@ export default function AppSession() {
     mouse.onEach(['mousedown', 'mousemove', 'mouseup'], (e: any) => {
       const st = e.state;
       const pressed = st.left || st.middle || st.right;
-      if (e.type === 'mousedown' && covered(st.x, st.y)) blockedPress = true;
+      // Klik do zakrytej oblasti (navrchu je okno inej aplikácie): neposielame ho, ale prenesieme
+      // okno tejto karty dopredu – používateľ chce pracovať s aplikáciou, ktorú má v karte.
+      if (e.type === 'mousedown' && covered(st.x, st.y)) { blockedPress = true; activateOwn(); }
       if (blockedPress) { if (!pressed) blockedPress = false; return; }
       client.sendMouseState(st, true);
     });
@@ -481,6 +483,14 @@ export default function AppSession() {
   const allMinimized = mainWindows.length > 0 && mainWindows.every((w) => w.show === 2);
   const focusWindow = (w: RemoteWindow) => windowCommand(w.show === 2 ? WIN_CMD.restore : WIN_CMD.activate, w);
   const mainWindow = mainWindows.length === 1 ? mainWindows[0] : undefined;
+  // poloha hlavných okien na obrazovke prehliadača (pre automatický test)
+  const windowGeom = () => {
+    const el = containerRef.current?.firstElementChild as HTMLElement | null | undefined;
+    const scale = clientRef.current?.getDisplay().getScale() ?? 1;
+    if (!el) return '';
+    const b = el.getBoundingClientRect();
+    return JSON.stringify(mainWindows.map((w) => [Math.round(b.left + w.x * scale), Math.round(b.top + w.y * scale), Math.round(w.w * scale), Math.round(w.h * scale)]));
+  };
   const closeTab = () => { window.close(); window.setTimeout(() => { location.href = '/'; }, 300); };
   // Späť do menu portálu: prepne na kartu portálu, z ktorej sa aplikácia spustila (pomenovaná „rsx-portal“).
   // Ak už neexistuje, otvorí menu v novej karte; ak prehliadač nové okno nepovolí, menu otvorí v tejto karte.
@@ -494,7 +504,7 @@ export default function AppSession() {
 
   return (
     <div className={'session' + (fullscreen ? ' fullscreen' : '')}>
-      <div className="session-bar" data-windows={mainWindows.map((w) => w.title).join(' | ')}>
+      <div className="session-bar" data-windows={mainWindows.map((w) => w.title).join(' | ')} data-geom={windowGeom()}>
         <button className="ghost small bar-btn menu-btn" onClick={goToMenu} title="Späť do menu portálu s aplikáciami" aria-label="Späť do menu">
           <BarIcon d={ICON.menu} /><span className="label">Menu</span>
         </button>

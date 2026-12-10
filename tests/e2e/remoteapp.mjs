@@ -179,6 +179,9 @@ try {
   const after = await masked();
   await resizeWindow(page2, '11c-zmena-velkosti-druha-karta');
   // posúvanie mriežky znakov (klasický Win32 ovládací prvok – server posiela posun obsahu)
+  const geom2 = JSON.parse((await page2.locator('.session-bar').getAttribute('data-geom')) || '[]');
+  if (geom2[0]) await page2.mouse.click(geom2[0][0] + 60, geom2[0][1] + 112); // bunka v mriežke znakov
+  note(`okno Mapy znakov na obrazovke: ${JSON.stringify(geom2)}`);
   for (let i = 0; i < 4; i++) { await page2.keyboard.press('PageDown'); await page2.waitForTimeout(250); }
   await page2.waitForTimeout(1500);
   await shot(page2, '11d-mriezka-posunuta');
