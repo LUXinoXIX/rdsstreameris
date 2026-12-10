@@ -71,7 +71,8 @@ public sealed class SharedRdp
     private RdpResized? _size;
     private readonly ILogger _log;
     private readonly Action<SharedRdp> _onFinished;
-    private const int ScanIntervalMs = 200;
+    // Záložná kontrola celého obrazu (zmeny mimo invalid regiónu FreeRDP); hlavná cesta sú hlásenia z EndPaint.
+    private const int ScanIntervalMs = 1000;
     private const long LaunchWindowMs = 20_000;
 
     public string Key { get; }

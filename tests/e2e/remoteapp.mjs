@@ -119,6 +119,19 @@ try {
   await page.keyboard.type(' a tretia');
   await page.waitForTimeout(2000);
   await shot(page, '12b-pisanie-prva-karta');
+  // rýchle posúvanie veľkej plochy (overenie JPEG pre živé oblasti a ostrého PNG po upokojení)
+  await page.bringToFront();
+  await page.mouse.click(640, 420);
+  for (let i = 1; i <= 45; i++) await page.keyboard.type(`riadok ${i} – test posúvania obrazu\n`, { delay: 0 });
+  await page.keyboard.press('Control+Home');
+  for (let i = 0; i < 8; i++) { await page.keyboard.press('PageDown'); await page.waitForTimeout(120); }
+  for (let i = 0; i < 8; i++) { await page.keyboard.press('PageUp'); await page.waitForTimeout(120); }
+  await page.waitForTimeout(150);
+  await shot(page, '12c-pocas-posuvania');
+  await page.waitForTimeout(2500);
+  await shot(page, '12d-po-posuvani');
+  note(`po posúvaní: ${await state()}, plátno ${await statsNow()}`);
+
   // zatvorenie aplikácie (Alt+F4, neuložiť) – očakávame „Aplikácia bola ukončená“, nie chybu
   await page.bringToFront();
   await page.mouse.click(640, 420);

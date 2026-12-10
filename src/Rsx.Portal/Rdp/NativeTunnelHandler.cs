@@ -127,6 +127,7 @@ public sealed partial class NativeTunnelHandler(TunnelRegistry registry, DataPat
         int streamCounter = 10;
         int NextStream() => Interlocked.Increment(ref streamCounter) % 1000 + 10;
         var keys = new KeyMapper();
+        var encoder = new UpdateEncoder(req.ImageMimetypes.Contains("image/jpeg"));
         var uploads = new Dictionary<string, FileStream>();
         var clipStreams = new Dictionary<string, StringBuilder>();
         FileSystemWatcher? watcher = null;
@@ -309,15 +310,19 @@ public sealed partial class NativeTunnelHandler(TunnelRegistry registry, DataPat
                             catch (Exception ex) { log.LogWarning(ex, "FB dump zlyhal"); }
                         }
                         var dirty = viewer.TakeDirty();
-                        if (dirty.Count > 0)
+                        var refine = encoder.TakeRefinements();
+                        if (dirty.Count > 0 || refine.Count > 0)
                         {
                             var captured = session.Capture(dirty, out _, out _);
-                            foreach (var (rect, data, stride) in captured)
+                            int lossyFrom = captured.Count;
+                            if (refine.Count > 0) captured.AddRange(session.Capture(refine, out _, out _));
+                            for (int ci = 0; ci < captured.Count; ci++)
                             {
-                                var png = PngEncoder.Encode(data, rect.W, rect.H, stride, alpha: false);
+                                var (rect, data, stride) = captured[ci];
+                                var (mime, img) = encoder.Encode(rect, data, stride, forceLossless: ci >= lossyFrom);
                                 var s = NextStream().ToString();
-                                await SendI("img", s, "14", "0", "image/png", rect.X.ToString(), rect.Y.ToString());
-                                await SendBlobs(s, png);
+                                await SendI("img", s, "14", "0", mime, rect.X.ToString(), rect.Y.ToString());
+                                await SendBlobs(s, img);
                                 await SendI("end", s);
                             }
                             if (captured.Count > 0)
@@ -426,6 +431,8 @@ public sealed partial class NativeTunnelHandler(TunnelRegistry registry, DataPat
             foreach (var a in keys.ReleaseAll()) session.Key(a, false);
             hub.Detach(viewer);
             registry.Remove(tunnel.Id);
+            log.LogInformation("RDP {App}/{User}: odoslaný obraz PNG {PngCount}× {PngKb} kB, JPEG {JpegCount}× {JpegKb} kB",
+                app.Id, user.RdpUsername, encoder.PngCount, encoder.PngBytes / 1024, encoder.JpegCount, encoder.JpegBytes / 1024);
             db.Audit(user.Username, tunnel.ClientIp, "app.disconnect", $"{app.Name} ({(int)(DateTimeOffset.UtcNow - started).TotalMinutes} min)");
         }
     }
