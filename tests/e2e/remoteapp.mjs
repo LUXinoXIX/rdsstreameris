@@ -178,6 +178,13 @@ try {
   await page2.waitForTimeout(1500);
   const after = await masked();
   await resizeWindow(page2, '11c-zmena-velkosti-druha-karta');
+  // posúvanie mriežky znakov (klasický Win32 ovládací prvok – server posiela posun obsahu)
+  for (let i = 0; i < 4; i++) { await page2.keyboard.press('PageDown'); await page2.waitForTimeout(250); }
+  await page2.waitForTimeout(1500);
+  await shot(page2, '11d-mriezka-posunuta');
+  for (let i = 0; i < 4; i++) { await page2.keyboard.press('PageUp'); await page2.waitForTimeout(250); }
+  await page2.waitForTimeout(1500);
+  await shot(page2, '11e-mriezka-spat');
   note(`zmena veľkosti okna v druhej karte: viditeľné ${await masked()} %`);
   note(`presúvanie okna v druhej karte: pred ${before} %, najviac počas ${worst} %, po ${after} % viditeľného => ${worst <= Math.max(before, after) + 8 ? 'OK – pozadie ostalo zakryté' : 'CHYBA – počas presúvania vidno inú aplikáciu'}`);
   await page.bringToFront();
@@ -201,6 +208,58 @@ try {
   await page.waitForTimeout(2500);
   await shot(page, '12d-po-posuvani');
   note(`po posúvaní: ${await state()}, plátno ${await statsNow()}`);
+  // odozva: čas od klávesy / kolieska myši po zmenu obrazu v prehliadači (ms)
+  const waitChange = (p) => p.evaluate(() => new Promise((resolve) => {
+    const c = [...document.querySelectorAll('.display canvas')].filter((x) => !x.classList.contains('window-mask'))
+      .sort((a, b) => b.width * b.height - a.width * a.height)[0];
+    const g = c?.getContext('2d');
+    if (!g) { resolve(-1); return; }
+    const hash = () => { const d = g.getImageData(0, 0, c.width, c.height).data; let h = 0; for (let i = 0; i < d.length; i += 64) h = (h * 31 + d[i] + d[i + 1] * 7 + d[i + 2] * 13) | 0; return h; };
+    const h0 = hash(); const t0 = Date.now();
+    const tick = () => { if (hash() !== h0) resolve(Date.now()); else if (Date.now() - t0 > 3000) resolve(-1); else requestAnimationFrame(tick); };
+    requestAnimationFrame(tick);
+  }));
+  const measure = async (p, label, act, n = 8) => {
+    const res = [];
+    for (let i = 0; i < n; i++) {
+      const waiter = waitChange(p);
+      await p.waitForTimeout(50);
+      const t = Date.now();
+      await act(i);
+      const at = await waiter;
+      res.push(at > 0 ? at - t : 9999);
+      await p.waitForTimeout(300);
+    }
+    res.sort((a, b) => a - b);
+    note(`odozva ${label}: medián ${res[Math.floor(res.length / 2)]} ms, najhoršia ${res[res.length - 1]} ms (${res.join(', ')})`);
+  };
+  await page.mouse.click(640, 420);
+  await page.keyboard.press('Control+End');
+  await page.waitForTimeout(1000);
+  await measure(page, 'PageUp/PageDown', (i) => page.keyboard.press(i % 2 ? 'PageDown' : 'PageUp'));
+  await page.mouse.move(640, 420);
+  await measure(page, 'koliesko myši', (i) => page.mouse.wheel(0, i % 2 ? 300 : -300));
+  await measure(page, 'šípka (kurzor)', (i) => page.keyboard.press(i % 2 ? 'ArrowDown' : 'ArrowUp'));
+  // plynulosť: rýchle posúvanie kolieskom 3 s – koľko snímok za sekundu prehliadač dostane
+  const syncs0 = await page.evaluate(() => window.__rsxSyncs ?? 0);
+  const fpsT0 = Date.now();
+  const fps = await (async () => {
+    const counter = page.evaluate(() => new Promise((resolve) => {
+      const c = [...document.querySelectorAll('.display canvas')].filter((x) => !x.classList.contains('window-mask'))
+        .sort((a, b) => b.width * b.height - a.width * a.height)[0];
+      const g = c.getContext('2d'); let last = 0, changes = 0; const t0 = performance.now();
+      const tick = () => {
+        const d = g.getImageData(0, 0, c.width, c.height).data; let h = 0; for (let i = 0; i < d.length; i += 64) h = (h * 31 + d[i]) | 0;
+        if (h !== last) { changes++; last = h; }
+        if (performance.now() - t0 < 3000) requestAnimationFrame(tick); else resolve(changes / 3);
+      };
+      requestAnimationFrame(tick);
+    }));
+    for (let i = 0; i < 60; i++) { await page.mouse.wheel(0, i % 20 < 10 ? 120 : -120); await page.waitForTimeout(45); }
+    return counter;
+  })();
+  const syncs1 = await page.evaluate(() => window.__rsxSyncs ?? 0);
+  note(`plynulosť pri posúvaní kolieskom: ${Number(fps).toFixed(1)} zmien obrazu/s, ${((syncs1 - syncs0) * 1000 / (Date.now() - fpsT0)).toFixed(1)} snímok/s zo servera`);
 
   // zatvorenie aplikácie (Alt+F4, neuložiť) – očakávame „Aplikácia bola ukončená“, nie chybu
   await page.bringToFront();
@@ -264,7 +323,7 @@ try {
   const popup = page.context().waitForEvent('page', { timeout: 8000 }).catch(() => null);
   await barButton('Menu').click({ timeout: 5000 });
   const portal = await popup;
-  if (portal) await portal.waitForLoadState().catch(() => {});
+  if (portal) { await portal.waitForURL((u) => u.protocol !== 'about:', { timeout: 8000 }).catch(() => {}); await portal.waitForLoadState().catch(() => {}); }
   note(`tlačidlo Menu: ${portal ? `OK – otvorená karta portálu ${new URL(portal.url()).pathname}` : 'CHYBA – karta portálu sa neotvorila'}`);
   if (portal) { await shot(portal, '25-menu-portal'); await portal.close(); }
 

@@ -718,6 +718,68 @@ static BOOL rsx_altsec_order_info(rdpContext* context, UINT8 orderType, const ch
 }
 
 /* Diagnostika: aké druhy grafických aktualizácií server posiela (prvé výskyty a súčty). */
+
+/* ---------------- Posun obsahu (ScrBlt) ----------------
+ * Pri posúvaní zoznamu server pošle ScrBlt (kopírovanie časti obrazovky). Namiesto opätovného odoslania celej
+ * prekreslenej oblasti ho prehliadaču pošleme ako príkaz „kopíruj“ a dokreslí sa len nový pás. */
+#ifndef MIN
+#define MIN(a, b) ((a) < (b) ? (a) : (b))
+#endif
+#ifndef MAX
+#define MAX(a, b) ((a) > (b) ? (a) : (b))
+#endif
+static pScrBlt rsx_orig_scrblt;
+
+static BOOL rsx_scrblt(rdpContext* context, const SCRBLT_ORDER* o)
+{
+	rsxContext* ctx = ctx_of(context);
+	rdpGdi* gdi = context->gdi;
+	if (!rsx_orig_scrblt)
+		return FALSE;
+	if (!ctx->cb.on_copy || !ctx->paint_open || !gdi || gdi->drawing != gdi->primary || o->bRop != 0xCC)
+		return rsx_orig_scrblt(context, o);
+
+	INT32 x = o->nLeftRect, y = o->nTopRect, w = o->nWidth, h = o->nHeight;
+	INT32 sx = o->nXSrc, sy = o->nYSrc;
+	/* orezanie podľa hraníc príkazu (clip) a plochy – rovnako ako pri samotnom kreslení */
+	HGDI_RGN clip = gdi->drawing->hdc->clip;
+	INT32 cl = 0, ct = 0, cr = (INT32)gdi->width, cb = (INT32)gdi->height;
+	if (clip && !clip->null)
+	{
+		cl = MAX(cl, clip->x);
+		ct = MAX(ct, clip->y);
+		cr = MIN(cr, clip->x + clip->w);
+		cb = MIN(cb, clip->y + clip->h);
+	}
+	if (x < cl) { sx += cl - x; w -= cl - x; x = cl; }
+	if (y < ct) { sy += ct - y; h -= ct - y; y = ct; }
+	if (x + w > cr) w = cr - x;
+	if (y + h > cb) h = cb - y;
+	/* zdroj musí byť celý na ploche */
+	if (sx < 0) { x -= sx; w += sx; sx = 0; }
+	if (sy < 0) { y -= sy; h += sy; sy = 0; }
+	if (sx + w > (INT32)gdi->width) w = (INT32)gdi->width - sx;
+	if (sy + h > (INT32)gdi->height) h = (INT32)gdi->height - sy;
+	if (w <= 0 || h <= 0)
+		return rsx_orig_scrblt(context, o);
+
+	/* doterajšie kreslenie v tomto snímku nahlásime pred kopírovaním (poradie musí sedieť) */
+	HGDI_RGN inv = gdi->primary->hdc->hwnd->invalid;
+	if (!inv->null && inv->w > 0 && inv->h > 0 && ctx->cb.on_paint)
+		ctx->cb.on_paint(ctx->user, inv->x, inv->y, inv->w, inv->h);
+	inv->null = TRUE;
+	gdi->primary->hdc->hwnd->ninvalid = 0;
+
+	const BOOL ok = rsx_orig_scrblt(context, o);
+
+	/* cieľ kopírovania nehlásime ako zmenu – prehliadač ho skopíruje sám */
+	inv->null = TRUE;
+	gdi->primary->hdc->hwnd->ninvalid = 0;
+	if (ok)
+		ctx->cb.on_copy(ctx->user, sx, sy, w, h, x, y);
+	return ok;
+}
+
 static pBitmapUpdate rsx_orig_bitmap;
 static pSurfaceBits rsx_orig_surface_bits;
 static volatile LONG rsx_n_bitmap, rsx_n_surface, rsx_n_primary;
@@ -1296,6 +1358,11 @@ static BOOL rsx_post_connect(freerdp* instance)
 	context->update->SurfaceBits = rsx_diag_surface_bits;
 	if (context->update->primary)
 		context->update->primary->OrderInfo = rsx_diag_primary;
+	if (context->update->primary && getenv("RSX_NO_SCRBLT_COPY") == NULL)
+	{
+		rsx_orig_scrblt = context->update->primary->ScrBlt;
+		context->update->primary->ScrBlt = rsx_scrblt;
+	}
 
 	{
 		const UINT32 cnt = freerdp_settings_get_uint32(context->settings, FreeRDP_ChannelCount);

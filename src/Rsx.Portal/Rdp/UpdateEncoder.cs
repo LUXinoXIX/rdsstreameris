@@ -16,11 +16,20 @@ public sealed class UpdateEncoder(bool jpegAllowed)
     private const long RefineAfterMs = 700;         // po tomto čase bez zmeny pošleme oblasť bezstratovo
     private const int JpegQuality = 80;
     private const double ComplexBitsPerPixel = 2.0; // PNG nad 2 bity/pixel = obrazový obsah
+    private const long CongestedArea = 128 * 128;   // na pomalej sieti JPEG už od tejto plochy
+    private const int CongestedPngBytes = 48 * 1024; // … ak by PNG malo aspoň toľko
 
     private readonly bool _jpeg = jpegAllowed && OperatingSystem.IsWindows();
     private readonly List<(DirtyRect Rect, long At)> _recent = new();
     private readonly List<DirtyRect> _lossy = new();
     private long _lastLossyAt;
+
+    /// <summary>
+    /// Pomalá sieť (prehliadač potvrdzuje snímky neskoro): väčšie zmeny pôjdu hneď ako JPEG a doostria sa,
+    /// keď sa obraz upokojí. Text je chvíľu mierne rozmazaný, ale obraz reaguje rýchlejšie.
+    /// </summary>
+    public bool Congested { get; set; }
+    public long CongestedFrames { get; private set; }
 
     public long PngBytes { get; private set; }
     public long JpegBytes { get; private set; }
@@ -38,8 +47,10 @@ public sealed class UpdateEncoder(bool jpegAllowed)
             _recent.Add((r, now));
         }
         var png = PngEncoder.Encode(bgrx, r.W, r.H, stride, alpha: false);
-        // JPEG len pre „živé“ a obrazovo zložité oblasti (fotky, video); text a plochy farieb sú v PNG menšie a ostré
-        if (_jpeg && hot && !forceLossless && png.Length * 8.0 / r.Area > ComplexBitsPerPixel
+        // JPEG len pre „živé“ a obrazovo zložité oblasti (fotky, video); text a plochy farieb sú v PNG menšie a ostré.
+        // Na pomalej sieti aj pre každú väčšiu zmenu, ktorej PNG je veľké (napr. prekreslený zoznam).
+        bool slowNet = Congested && r.Area >= CongestedArea && png.Length >= CongestedPngBytes;
+        if (_jpeg && !forceLossless && (slowNet || (hot && png.Length * 8.0 / r.Area > ComplexBitsPerPixel))
             && OperatingSystem.IsWindowsVersionAtLeast(6, 1))
         {
             try
@@ -47,6 +58,7 @@ public sealed class UpdateEncoder(bool jpegAllowed)
                 var jpg = EncodeJpeg(bgrx, r.W, r.H, stride);
                 if (jpg.Length * 10 < png.Length * 7)
                 {
+                    if (slowNet) CongestedFrames++;
                     _lossy.Add(r);
                     _lastLossyAt = now;
                     JpegBytes += jpg.Length; JpegCount++;
@@ -57,6 +69,14 @@ public sealed class UpdateEncoder(bool jpegAllowed)
         }
         PngBytes += png.Length; PngCount++;
         return ("image/png", png);
+    }
+
+    /// <summary>Posun obsahu prenesie aj stratovo poslané pixely – aj cieľ treba neskôr doostriť.</summary>
+    public void NoteCopy(CopyRect c)
+    {
+        int n = _lossy.Count;
+        for (int i = 0; i < n; i++)
+            if (_lossy[i].Intersects(c.Src)) { _lossy.Add(c.Dst); _lastLossyAt = Environment.TickCount64; break; }
     }
 
     /// <summary>Oblasti poslané stratovo, ktoré sa už upokojili – treba ich poslať znova ako PNG.</summary>

@@ -16,6 +16,7 @@ internal static unsafe partial class RsxRdpNative
         public delegate* unmanaged[Cdecl]<IntPtr, int, int, int, int, IntPtr, void> OnPointer;
         public delegate* unmanaged[Cdecl]<IntPtr, int, uint, IntPtr, void> OnState;
         public delegate* unmanaged[Cdecl]<IntPtr, int, uint, uint, uint, uint, int, int, int, int, int, IntPtr, void> OnWindow;
+        public delegate* unmanaged[Cdecl]<IntPtr, int, int, int, int, int, int, void> OnCopy;
     }
 
     [StructLayout(LayoutKind.Sequential)]
