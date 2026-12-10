@@ -57,6 +57,9 @@ try {
   await page.keyboard.type('Ahoj z automatickeho testu 123');
   await page.keyboard.press('Enter');
   await page.keyboard.type('Druhy riadok');
+  // slovenská diakritika ako samostatné stlačenia kláves (keyboard.type by ju vložil bez klávesových udalostí)
+  await page.keyboard.press('Enter');
+  for (const ch of 'ľščťžýáíéúäôň ĽŠČ') await page.keyboard.press(ch);
   await page.waitForTimeout(3000);
   await shot(page, '02-po-pisani');
 
