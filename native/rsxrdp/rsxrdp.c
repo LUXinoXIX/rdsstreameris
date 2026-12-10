@@ -82,6 +82,9 @@ typedef struct
 	/* druhé prekreslenie po zmene veľkosti (napr. prechod na celú obrazovku): server po reaktivácii
 	 * niekedy dokreslí okná až s oneskorením, prvé prekreslenie by zachytilo polovičný stav */
 	UINT64 refresh_followup_at;
+	UINT32 remax_ids[16];
+	size_t remax_count;
+	UINT64 remax_at;
 	BOOL work_area_pending;
 	/* HiDef RemoteApp: server posiela každé okno ako samostatnú RDPGFX plochu; skladáme ich do framebuffra
 	 * podľa polohy okien z window orders. */
@@ -154,36 +157,61 @@ static void rsx_send_work_area(rsxContext* ctx)
 	UINT rc = ctx->rail->ClientSystemParam(ctx->rail, &sp);
 	LeaveCriticalSection(&ctx->input_lock);
 	WLog_INFO(RSX_TAG, "RAIL work area %" PRIu32 "x%" PRIu32 " -> 0x%08" PRIx32, gdi->width, gdi->height, rc);
+}
 
-	/* Maximalizované okná sa po zmene pracovnej plochy (napr. celá obrazovka) samé neprispôsobia –
-	 * ostali by v starej veľkosti v rohu. Obnovíme a znova maximalizujeme tie, ktoré nesedia. */
-	UINT32 ids[16];
+/* Maximalizované okná server po zmene pracovnej plochy zvyčajne prispôsobí sám. Až keď ani po chvíli
+ * nesedia (ostali v starej veľkosti v rohu), ich obnovíme a o chvíľu znova maximalizujeme.
+ * Kontrola hneď po zmene by zachytila ešte starú veľkosť a zbytočné obnovenie by okno zmenšilo. */
+static void rsx_check_maximized(rsxContext* ctx)
+{
+	rdpGdi* gdi = ctx->common.context.gdi;
+	if (!ctx->rail || !ctx->rail->ClientSystemCommand || !gdi)
+		return;
 	size_t n = 0;
 	EnterCriticalSection(&ctx->win_lock);
-	for (size_t i = 0; i < ARRAYSIZE(ctx->windows) && n < ARRAYSIZE(ids); i++)
+	for (size_t i = 0; i < ARRAYSIZE(ctx->windows) && n < ARRAYSIZE(ctx->remax_ids); i++)
 	{
 		const struct rsxWindow* w = &ctx->windows[i];
 		if (!w->used || w->show != 3 /* SW_SHOWMAXIMIZED */)
 			continue;
 		const INT64 dw = (INT64)w->w - (INT64)gdi->width, dh = (INT64)w->h - (INT64)gdi->height;
 		if (dw > 32 || dw < -8 || dh > 64 || dh < -64)
-			ids[n++] = (UINT32)w->id;
+			ctx->remax_ids[n++] = (UINT32)w->id;
 	}
 	LeaveCriticalSection(&ctx->win_lock);
-	if (n == 0 || !ctx->rail->ClientSystemCommand)
+	if (n == 0)
 		return;
 	EnterCriticalSection(&ctx->input_lock);
 	for (size_t i = 0; i < n; i++)
 	{
 		RAIL_SYSCOMMAND_ORDER sc = { 0 };
-		sc.windowId = ids[i];
+		sc.windowId = ctx->remax_ids[i];
 		sc.command = SC_RESTORE;
 		(void)ctx->rail->ClientSystemCommand(ctx->rail, &sc);
-		sc.command = SC_MAXIMIZE;
-		(void)ctx->rail->ClientSystemCommand(ctx->rail, &sc);
-		WLog_INFO(RSX_TAG, "RAIL window 0x%08" PRIx32 " re-maximized for new work area", ids[i]);
+		WLog_INFO(RSX_TAG, "RAIL window 0x%08" PRIx32 " does not fit new work area, re-maximizing", ctx->remax_ids[i]);
 	}
 	LeaveCriticalSection(&ctx->input_lock);
+	ctx->remax_count = n;
+	ctx->remax_at = GetTickCount64() + 400;
+}
+
+static void rsx_finish_remaximize(rsxContext* ctx)
+{
+	const size_t n = ctx->remax_count;
+	ctx->remax_count = 0;
+	ctx->remax_at = 0;
+	if (!ctx->rail || !ctx->rail->ClientSystemCommand)
+		return;
+	EnterCriticalSection(&ctx->input_lock);
+	for (size_t i = 0; i < n; i++)
+	{
+		RAIL_SYSCOMMAND_ORDER sc = { 0 };
+		sc.windowId = ctx->remax_ids[i];
+		sc.command = SC_MAXIMIZE;
+		(void)ctx->rail->ClientSystemCommand(ctx->rail, &sc);
+	}
+	LeaveCriticalSection(&ctx->input_lock);
+	rsx_schedule_refresh(ctx, 300);
 }
 
 /* ---------------- Grafika ---------------- */
@@ -1551,7 +1579,10 @@ RSX_API int32_t RSX_CALL rsx_run(void* h, const rsx_params* p)
 		{
 			ctx->refresh_followup_at = 0;
 			rsx_schedule_refresh(ctx, 0);
+			rsx_check_maximized(ctx);
 		}
+		if (ctx->remax_at && GetTickCount64() >= ctx->remax_at)
+			rsx_finish_remaximize(ctx);
 		if (ctx->refresh_pending && GetTickCount64() >= ctx->refresh_at)
 		{
 			InterlockedExchange(&ctx->refresh_pending, 0);
