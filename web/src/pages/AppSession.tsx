@@ -485,7 +485,7 @@ export default function AppSession() {
   // Ak už neexistuje, otvorí menu v novej karte; ak prehliadač nové okno nepovolí, menu otvorí v tejto karte.
   const goToMenu = () => {
     const w = window.open('', PORTAL_WINDOW);
-    if (!w) { location.href = '/'; return; }
+    if (!w || w === window) { location.href = '/'; return; }
     try { if (w.location.href === 'about:blank') w.location.href = '/'; } catch { /* iný pôvod – necháme tak */ }
     w.focus();
   };
