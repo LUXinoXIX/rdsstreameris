@@ -79,6 +79,9 @@ typedef struct
 	 * alebo po prevzatí relácie okná sám neprekreslí, takže by vo framebuffri ostali čierne plochy. */
 	volatile LONG refresh_pending;
 	UINT64 refresh_at;
+	/* druhé prekreslenie po zmene veľkosti (napr. prechod na celú obrazovku): server po reaktivácii
+	 * niekedy dokreslí okná až s oneskorením, prvé prekreslenie by zachytilo polovičný stav */
+	UINT64 refresh_followup_at;
 	BOOL work_area_pending;
 	/* HiDef RemoteApp: server posiela každé okno ako samostatnú RDPGFX plochu; skladáme ich do framebuffra
 	 * podľa polohy okien z window orders. */
@@ -207,6 +210,7 @@ static BOOL rsx_desktop_resize(rdpContext* context)
 	{
 		ctx->work_area_pending = TRUE;
 		rsx_schedule_refresh(ctx, 300);
+		ctx->refresh_followup_at = GetTickCount64() + 1500;
 	}
 	return ok;
 }
@@ -1512,6 +1516,11 @@ RSX_API int32_t RSX_CALL rsx_run(void* h, const rsx_params* p)
 		{
 			InterlockedExchange(&ctx->recompose_pending, 0);
 			rsx_recompose(ctx);
+		}
+		if (ctx->refresh_followup_at && GetTickCount64() >= ctx->refresh_followup_at)
+		{
+			ctx->refresh_followup_at = 0;
+			rsx_schedule_refresh(ctx, 0);
 		}
 		if (ctx->refresh_pending && GetTickCount64() >= ctx->refresh_at)
 		{

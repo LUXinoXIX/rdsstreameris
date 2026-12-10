@@ -149,3 +149,6 @@ fieldset.checks { border: 1px solid var(--border); border-radius: 8px; display: 
 
 /* Maska okien iných aplikácií nad obrazom relácie (kliky prechádzajú na obraz). */
 .window-mask { position: absolute; left: 0; top: 0; pointer-events: none; z-index: 10; }
+
+/* Názov a ikona aplikácie v prekrytí (ukončená / odpojená aplikácia) */
+.overlay-app { display: flex; flex-direction: column; align-items: center; gap: 8px; margin-bottom: 8px; font-size: 18px; font-weight: 600; }

@@ -165,10 +165,7 @@ export default function AppSession() {
         // Všetky okná aplikácie sa zavreli: aplikácia skončila (nie chyba spojenia).
         endTimer.current = window.setTimeout(() => {
           if (clientRef.current !== client) return;
-          userDisconnect.current = true;
-          clientRef.current = null;
-          setPhase('ended');
-          client.disconnect();
+          markEnded();
         }, APP_END_GRACE_MS);
       }
     };
@@ -240,8 +237,19 @@ export default function AppSession() {
       if (tunnelOpen && !connectedOnce) failWith('Server aplikácií neodpovedá. Skúste to o chvíľu znova; ak problém trvá, kontaktujte správcu (log: C:\\ProgramData\\RsxPortal\\logs).');
     }, 90000);
 
+    // Aplikácia sa zavrela, ak sme jej okno už videli a teraz žiadne nemá (alebo práve beží odpočet ukončenia).
+    // Server po zatvorení poslednej aplikácie reláciu hneď odhlási, takže spojenie skončí skôr než odpočet.
+    const appClosed = () => seenMainWindow.current && !winsRef.current.some(isMainWindow);
+    const markEnded = () => {
+      window.clearTimeout(endTimer.current);
+      userDisconnect.current = true;
+      clientRef.current = null;
+      setPhase('ended');
+      client.disconnect();
+    };
     client.onstatechange = (s: number) => {
       if (clientRef.current !== client) return;
+      if (s === 5 && !userDisconnect.current && appClosed()) { markEnded(); return; }
       if (s >= 2) tunnelOpen = true;
       if (s === 3) connectedOnce = true;
       if (s === 3) { autoRetries.current = 0; setPhase('connected'); fit(); syncClipboardToRemote(); }
@@ -250,7 +258,7 @@ export default function AppSession() {
     client.onerror = (status: { code: number; message?: string }) => {
       if (clientRef.current !== client) return;
       // Aplikácia sa zavrela (server reláciu riadne ukončil) – nie je to chyba.
-      if (status.code === 0x020B) { setPhase('ended'); client.disconnect(); return; }
+      if (status.code === 0x020B || appClosed()) { markEnded(); return; }
       // Výpadok už fungujúceho spojenia: relácia na serveri beží ďalej, tak sa skúsime ticho pripojiť znova.
       if (connectedOnce && RETRYABLE.has(status.code) && !userDisconnect.current && autoRetries.current < MAX_AUTO_RETRIES) {
         autoRetries.current++;
@@ -308,9 +316,20 @@ export default function AppSession() {
 
     // Automatické prispôsobenie rozlíšenia (aj HiDPI).
     const dpr = Math.min(window.devicePixelRatio || 1, 2);
+    // Zmenu veľkosti posielame až po ustálení (prechod na celú obrazovku vyvolá niekoľko zmien za sebou
+    // a každá by na serveri spustila prekreslenie celej plochy – výsledkom bol neúplne prekreslený obraz).
+    let sizeTimer: number | undefined;
+    let sentSize = '';
+    const sendSizeNow = () => {
+      const w = Math.floor(container.clientWidth * dpr), h = Math.floor(container.clientHeight * dpr);
+      if (!w || !h || `${w}x${h}` === sentSize) return;
+      sentSize = `${w}x${h}`;
+      client.sendSize(w, h);
+    };
     const ro = new ResizeObserver(() => {
-      client.sendSize(Math.floor(container.clientWidth * dpr), Math.floor(container.clientHeight * dpr));
       fit();
+      window.clearTimeout(sizeTimer);
+      sizeTimer = window.setTimeout(sendSizeNow, 350);
     });
     ro.observe(container);
 
@@ -347,6 +366,7 @@ export default function AppSession() {
       window.clearTimeout(wsTimer);
       window.clearTimeout(rdpTimer);
       window.clearTimeout(endTimer.current);
+      window.clearTimeout(sizeTimer);
       ro.disconnect();
       window.removeEventListener('focus', onFocus);
       window.removeEventListener('blur', onBlur);
@@ -423,6 +443,11 @@ export default function AppSession() {
   };
 
   const reconnect = manualStart;
+  // Názov karty ukáže stav, aby bolo vidieť aj v pruhu kariet, čo v ktorej karte bolo spustené.
+  useEffect(() => {
+    if (!app) return;
+    document.title = phase === 'ended' ? `Ukončené – ${app.name}` : phase === 'disconnected' || phase === 'error' ? `Odpojené – ${app.name}` : app.name;
+  }, [phase, app]);
   const windowCommand = (cmd: number, w: RemoteWindow) => {
     if (clientRef.current) tunnelRef.current?.sendMessage('rsx-win', cmd, w.id);
   };
@@ -466,7 +491,10 @@ export default function AppSession() {
         <button className="ghost small" onClick={toggleFullscreen} title="Celá obrazovka (zachytí aj klávesy ako Alt+Tab)">{fullscreen ? 'Ukončiť celú obrazovku' : 'Celá obrazovka'}</button>
         {live || phase === 'connecting' || phase === 'reconnecting'
           ? <button className="ghost small" onClick={disconnect} title="Odpojiť (aplikácia na serveri beží ďalej)">Odpojiť</button>
-          : phase !== 'checking' && phase !== 'confirm' && <button className="ghost small" onClick={reconnect} title="Pripojiť znova">Pripojiť</button>}
+          : phase !== 'checking' && phase !== 'confirm' && (
+            phase === 'ended'
+              ? <button className="ghost small" onClick={reconnect} title={`Spustiť ${app?.name ?? 'aplikáciu'} znova`}>Spustiť znova</button>
+              : <button className="ghost small" onClick={reconnect} title="Pripojiť znova">Pripojiť</button>)}
         <input ref={fileInput} type="file" multiple hidden onChange={(e) => e.target.files && uploadFiles(e.target.files)} />
       </div>
       <div
@@ -484,8 +512,9 @@ export default function AppSession() {
             {phase === 'reconnecting' && <><div className="spinner" /><p>Spojenie sa prerušilo, obnovujem ho…</p></>}
             {phase === 'ended' && (
               <>
+                {app && <div className="overlay-app"><AppIcon icon={app.icon} name={app.name} size={48} /><span>{app.name}</span></div>}
                 <h3>Aplikácia bola ukončená</h3>
-                <p>{app?.name ?? 'Aplikácia'} sa zavrela. Môžete ju spustiť znova alebo zavrieť túto kartu.</p>
+                <p>V tejto karte bola spustená aplikácia <b>{app?.name ?? ''}</b>. Zavreli ste jej okno, takže sa ukončila. Môžete ju spustiť znova alebo zavrieť túto kartu.</p>
                 <div className="row">
                   <button className="primary" onClick={reconnect}>Spustiť znova</button>
                   <button onClick={closeTab}>Zavrieť kartu</button>
@@ -504,8 +533,9 @@ export default function AppSession() {
             )}
             {phase === 'disconnected' && (
               <>
-                <h3>Odpojené</h3>
-                <p>Aplikácia na serveri môže bežať ďalej. Po opätovnom pripojení budete pokračovať tam, kde ste skončili.</p>
+                {app && <div className="overlay-app"><AppIcon icon={app.icon} name={app.name} size={48} /><span>{app.name}</span></div>}
+                <h3>Spojenie s aplikáciou je prerušené</h3>
+                <p>Aplikácia <b>{app?.name ?? ''}</b> na serveri beží ďalej. Po opätovnom pripojení budete pokračovať tam, kde ste skončili.</p>
                 <div className="row">
                   <button className="primary" onClick={reconnect}>Pripojiť znova</button>
                   <button onClick={closeTab}>Zavrieť kartu</button>

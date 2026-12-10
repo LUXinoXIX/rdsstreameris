@@ -104,6 +104,10 @@ try {
   // zmena veľkosti okna prehliadača (zmenší a zväčší plochu relácie)
   await step('03-mensie-okno', () => page.setViewportSize({ width: 1000, height: 650 }), 5000);
   await step('04-vacsie-okno', () => page.setViewportSize({ width: 1280, height: 800 }), 5000);
+  // rýchle zmeny veľkosti ako pri prechode na celú obrazovku a späť – obraz sa má na konci prekresliť celý
+  await step('04b-ako-cela-obrazovka', async () => {
+    for (const [w, h] of [[1280, 760], [1366, 768], [1366, 740], [1280, 800]]) { await page.setViewportSize({ width: w, height: h }); await page.waitForTimeout(80); }
+  }, 5000);
   // dialóg aplikácie (Otvoriť súbor) a jeho zatvorenie
   await step('05-dialog-otvorit', () => page.keyboard.press('Control+o'), 5000);
   await step('06-dialog-zavrety', () => page.keyboard.press('Escape'), 3000);
@@ -176,6 +180,12 @@ try {
   const restore = page.locator('button', { hasText: 'Obnoviť' });
   if (await restore.count()) await step('18-po-obnoveni', () => restore.first().click(), 4000);
   else note('tlačidlo Obnoviť po minimalizácii nie je');
+
+  // zatvorenie jedinej aplikácie bez neuložených zmien – server reláciu hneď odhlási; má sa ukázať banner, nie „Odpojené“
+  await page.mouse.click(640, 420);
+  await step('19-zatvorenie-jedinej', () => page.keyboard.press('Alt+F4'), 8000);
+  const ended2 = await page.locator('.overlay', { hasText: 'Aplikácia bola ukončená' }).count();
+  note(`po zatvorení jedinej aplikácie: ${await state()}, názov karty: ${await page.title()} => ${ended2 ? 'OK – banner ukončenej aplikácie' : 'CHYBA – chýba banner ukončenej aplikácie'}`);
 
   ok = true;
 } catch (e) {
