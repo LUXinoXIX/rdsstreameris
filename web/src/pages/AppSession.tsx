@@ -97,6 +97,8 @@ export default function AppSession() {
   const windowInfo = useRef(false);
   // okná, ktoré sme už (pri voľbe „Spustiť maximalizovane“) maximalizovali – po opätovnom pripojení ich nemeníme
   // stav podľa okna: kedy sa prvý raz ukázalo, koľkokrát sme poslali maximalizáciu, či je vybavené
+  const closingApp = useRef(false);
+  const closeTimer = useRef<number | undefined>(undefined);
   const autoMaximized = useRef(new Map<number, { first: number; tries: number; lastAt: number; done: boolean }>());
   // aktívne okno na serveri (má fokus) – zvýraznené v lište okien
   const [activeWin, setActiveWin] = useState(0);
@@ -324,6 +326,8 @@ export default function AppSession() {
       clientRef.current = null;
       setPhase('ended');
       client.disconnect();
+      // aplikácia sa ukončila po „Zavrieť kartu“ – teraz už kartu naozaj zavrieme
+      if (closingApp.current) { closingApp.current = false; tryCloseTab(); }
     };
     client.onstatechange = (s: number) => {
       if (clientRef.current !== client) return;
@@ -614,10 +618,24 @@ export default function AppSession() {
   const closeTab = () => { window.close(); window.setTimeout(() => { location.href = '/'; }, 300); };
   // Zavrieť kartu z lišty: najprv odpojiť. Prehliadač dovolí zavrieť len kartu, ktorú otvoril portál –
   // inak ostaneme v karte s hláškou (nepresmerujeme na menu, aby používateľ nestratil prehľad).
-  const disconnectAndClose = () => {
-    disconnect();
+  const tryCloseTab = () => {
     window.close();
-    window.setTimeout(() => { if (!window.closed) showToast('Prehliadač nedovolil zavrieť kartu. Zavrite ju prosím sami (Ctrl+W).'); }, 300);
+    window.setTimeout(() => { if (!window.closed) showToast('Aplikácia je ukončená. Prehliadač nedovolil zavrieť kartu, zavrite ju prosím sami (Ctrl+W).'); }, 300);
+  };
+  // Zavrieť kartu z lišty: aplikáciu na serveri naozaj ukončí (pošle oknám Zavrieť), aby sa neskôr neobjavila
+  // v inej karte zdieľaného spojenia. Ak sa aplikácia pýta na uloženie, karta ostane otvorená, kým používateľ
+  // neodpovie; po ukončení aplikácie sa karta zavrie sama.
+  const disconnectAndClose = () => {
+    const mains = wins.filter((w) => isMainWindow(w) && (!knownApp.current || w.known));
+    if (!clientRef.current || mains.length === 0) { disconnect(); tryCloseTab(); return; }
+    closingApp.current = true;
+    const st = (w: RemoteWindow) => autoMaximized.current.get(w.id);
+    for (const w of mains) { const s = st(w); if (s) s.done = true; tunnelRef.current?.sendMessage('rsx-win', WIN_CMD.close, w.id); }
+    showToast('Ukončujem aplikáciu…');
+    window.clearTimeout(closeTimer.current);
+    closeTimer.current = window.setTimeout(() => {
+      if (closingApp.current && clientRef.current) showToast('Aplikácia sa ešte neukončila – ak sa pýta na uloženie, odpovedzte v jej okne. Karta sa potom zavrie sama.');
+    }, 4000);
   };
   // Späť do menu portálu: prepne na kartu portálu, z ktorej sa aplikácia spustila (pomenovaná „rsx-portal“).
   // Ak už neexistuje, otvorí menu v novej karte; ak prehliadač nové okno nepovolí, menu otvorí v tejto karte.
@@ -665,7 +683,7 @@ export default function AppSession() {
         {live || phase === 'connecting' || phase === 'reconnecting'
           ? <>
             <BarButton icon={ICON.disconnect} label="Odpojiť" title="Odpojiť (aplikácia na serveri beží ďalej)" onClick={disconnect} />
-            <BarButton icon={ICON.close} label="Zavrieť kartu" title="Odpojiť a zavrieť túto kartu (aplikácia na serveri beží ďalej)" onClick={disconnectAndClose} />
+            <BarButton icon={ICON.close} label="Zavrieť kartu" title="Ukončiť aplikáciu na serveri a zavrieť túto kartu" onClick={disconnectAndClose} />
           </>
           : phase !== 'checking' && phase !== 'confirm' && (
             phase === 'ended'
