@@ -171,3 +171,8 @@ fieldset.checks { border: 1px solid var(--border); border-radius: 8px; display: 
 
 /* Úvodná plocha počas spúšťania aplikácie – zakryje prihlasovaciu obrazovku Windows */
 .overlay.splash { background: var(--bg, #f5f6f8); }
+
+/* Upozornenie pred automatickým odhlásením (nad aplikáciou aj nad menu). */
+.session-guard { position: fixed; inset: 0; background: rgba(0, 0, 0, 0.35); display: flex; align-items: center; justify-content: center; z-index: 1000; }
+.session-guard-card { background: var(--card, #fff); color: var(--text, #111); border-radius: 12px; padding: 20px 24px; max-width: 420px; box-shadow: 0 10px 40px rgba(0, 0, 0, 0.3); }
+.session-guard-card p { margin: 10px 0 16px; }

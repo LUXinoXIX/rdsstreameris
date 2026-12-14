@@ -215,6 +215,7 @@ public sealed partial class NativeTunnelHandler(TunnelRegistry registry, DataPat
                             case "mouse":
                                 if (a.Count >= 3 && int.TryParse(a[0], out var mx) && int.TryParse(a[1], out var my) && int.TryParse(a[2], out var mb))
                                 {
+                                    vault.MarkActivity(shareKey);
                                     if (mb != 0) { viewer.Shared.SetPrimary(viewer); if (Interlocked.CompareExchange(ref lastInputAt, Environment.TickCount64, 0) == 0) session.MarkInput(); }
                                     session.Mouse(mx, my, mb);
                                 }
@@ -223,6 +224,7 @@ public sealed partial class NativeTunnelHandler(TunnelRegistry registry, DataPat
                                 if (a.Count >= 2 && int.TryParse(a[0], out var keysym))
                                 {
                                     bool down = a[1] == "1";
+                                    vault.MarkActivity(shareKey);
                                     viewer.Shared.SetPrimary(viewer);
                                     if (down && Interlocked.CompareExchange(ref lastInputAt, Environment.TickCount64, 0) == 0) session.MarkInput();
                                     var act = keys.Map(keysym, down);
@@ -344,7 +346,7 @@ public sealed partial class NativeTunnelHandler(TunnelRegistry registry, DataPat
                     }
                     if (events.Completion.IsCompleted) return;
                     // používanie aplikácie predlžuje prihlásenie; ak ho už niet (odhlásenie, reštart služby), spojenie končí
-                    if (Environment.TickCount64 - lastVaultCheck >= 30_000)
+                    if (Environment.TickCount64 - lastVaultCheck >= 10_000)
                     {
                         lastVaultCheck = Environment.TickCount64;
                         if (!vault.Touch(shareKey)) { tunnel.LoggedOut = true; tunnel.Cts.Cancel(); return; }

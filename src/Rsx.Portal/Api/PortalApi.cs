@@ -90,6 +90,26 @@ public static class PortalApi
             return Results.Ok();
         });
 
+        // ---------- Automatické odhlásenie (nečinnosť, najdlhšie prihlásenie) ----------
+        // GET len zistí stav (nepočíta sa ako aktivita), POST zaznamená aktivitu používateľa.
+        static object SessionStatus(CredentialVault vault, string sid)
+        {
+            var r = vault.GetRemaining(sid);
+            return new
+            {
+                idleSeconds = r?.Idle is TimeSpan i ? (int?)Math.Max(0, (int)i.TotalSeconds) : null,
+                maxSeconds = r?.Max is TimeSpan m ? (int?)Math.Max(0, (int)m.TotalSeconds) : null,
+            };
+        }
+        app.MapGet("/api/auth/session-status", (ClaimsPrincipal u, CredentialVault vault) =>
+            Results.Ok(SessionStatus(vault, u.FindFirstValue(AuthService.SessionClaim)!))).RequireAuthorization();
+        app.MapPost("/api/auth/activity", (ClaimsPrincipal u, CredentialVault vault) =>
+        {
+            var sid = u.FindFirstValue(AuthService.SessionClaim)!;
+            vault.MarkActivity(sid);
+            return Results.Ok(SessionStatus(vault, sid));
+        }).RequireAuthorization();
+
         // ---------- Prihlásený používateľ ----------
         var api = app.MapGroup("/api").RequireAuthorization();
 

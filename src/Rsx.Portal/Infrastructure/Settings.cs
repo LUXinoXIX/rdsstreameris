@@ -31,6 +31,10 @@ public sealed class MfaSettings
     public int RememberDeviceDays { get; set; }
     public int MaxFailedCodes { get; set; } = 5;
     public int LockoutMinutes { get; set; } = 15;
+    /// <summary>Automatické odhlásenie po nečinnosti (bez myši a klávesnice) v minútach, 0 = vypnuté.</summary>
+    public int IdleLogoutMinutes { get; set; }
+    /// <summary>Najdlhšie trvanie prihlásenia v hodinách (potom treba znova prihlásiť), 0 = vypnuté.</summary>
+    public int MaxSessionHours { get; set; }
     public TotpSettings Totp { get; set; } = new();
     public RadiusSettings Radius { get; set; } = new();
 }
