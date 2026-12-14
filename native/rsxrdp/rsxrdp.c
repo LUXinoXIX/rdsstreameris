@@ -1771,6 +1771,19 @@ RSX_API void RSX_CALL rsx_key_unicode(void* h, uint32_t cp, int32_t down)
 	LeaveCriticalSection(&ctx->input_lock);
 }
 
+/* Synchronize event: server prevezme stav Caps/Num/Scroll Lock z klienta. Bez neho relácia drží stav
+ * z predošlého pripojenia a aplikácie hlásia zapnutý Caps Lock, hoci na PC zapnutý nie je. */
+RSX_API void RSX_CALL rsx_key_sync(void* h, uint32_t flags)
+{
+	rsxContext* ctx = (rsxContext*)h;
+	if (!ctx->connected)
+		return;
+	EnterCriticalSection(&ctx->input_lock);
+	freerdp_input_send_synchronize_event(ctx->common.context.input,
+	                                     flags & (KBD_SYNC_SCROLL_LOCK | KBD_SYNC_NUM_LOCK | KBD_SYNC_CAPS_LOCK));
+	LeaveCriticalSection(&ctx->input_lock);
+}
+
 RSX_API void RSX_CALL rsx_resize(void* h, int32_t width, int32_t height)
 {
 	rsxContext* ctx = (rsxContext*)h;

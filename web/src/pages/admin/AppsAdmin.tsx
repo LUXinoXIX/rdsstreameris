@@ -5,7 +5,7 @@ import { AppIcon } from '../Home';
 const empty: AppDefinition = {
   id: '', name: '', alias: '', exePath: '', allowedGroups: [], printing: 'Agent',
   clipboardCopy: true, clipboardPaste: true, drive: true, upload: true, download: true, audio: true,
-  requiresSmartCard: false, enabled: true, sortOrder: 0,
+  requiresSmartCard: false, startMaximized: false, enabled: true, sortOrder: 0,
 };
 
 const slug = (s: string) => s.normalize('NFD').replace(/[\u0300-\u036f]/g, '').toLowerCase().replace(/[^a-z0-9]+/g, '-').replace(/^-|-$/g, '').slice(0, 60);
@@ -76,6 +76,10 @@ export default function AppsAdmin() {
             {edit.icon && <button type="button" className="link" onClick={() => set({ icon: undefined })}>odstrániť</button>}</span>
           </label>
         </div>
+        <fieldset className="checks">
+          <legend>Okno</legend>
+          <label className="check"><input type="checkbox" checked={!!edit.startMaximized} onChange={(e) => set({ startMaximized: e.target.checked })} /> Spustiť maximalizovane (okno aplikácie sa roztiahne na celú kartu prehliadača)</label>
+        </fieldset>
         <fieldset className="checks">
           <legend>Povolenia</legend>
           <label className="check"><input type="checkbox" checked={edit.clipboardCopy} onChange={(e) => set({ clipboardCopy: e.target.checked })} /> Kopírovanie zo servera do PC</label>

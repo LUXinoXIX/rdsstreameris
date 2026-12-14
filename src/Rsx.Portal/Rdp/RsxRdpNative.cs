@@ -76,6 +76,10 @@ internal static unsafe partial class RsxRdpNative
     [UnmanagedCallConv(CallConvs = new[] { typeof(System.Runtime.CompilerServices.CallConvCdecl) })]
     public static partial void KeyUnicode(IntPtr h, uint codepoint, int down);
 
+    [LibraryImport(Lib, EntryPoint = "rsx_key_sync")]
+    [UnmanagedCallConv(CallConvs = new[] { typeof(System.Runtime.CompilerServices.CallConvCdecl) })]
+    public static partial void KeySync(IntPtr h, uint flags);
+
     [LibraryImport(Lib, EntryPoint = "rsx_resize")]
     [UnmanagedCallConv(CallConvs = new[] { typeof(System.Runtime.CompilerServices.CallConvCdecl) })]
     public static partial void Resize(IntPtr h, int width, int height);

@@ -7,6 +7,7 @@ namespace Rsx.Portal.Rdp;
 public static class PngEncoder
 {
     private static readonly uint[] CrcTable = BuildCrc();
+    private static readonly ZLibCompressionOptions ZlibOptions = new() { CompressionLevel = 3 };
 
     /// <summary>Zakóduje oblasť z BGRX/BGRA buffera.</summary>
     public static byte[] Encode(ReadOnlySpan<byte> bgra, int width, int height, int stride, bool alpha)
@@ -48,7 +49,8 @@ public static class PngEncoder
 
         using (var z = new MemoryStream())
         {
-            using (var zs = new ZLibStream(z, CompressionLevel.Fastest, leaveOpen: true)) zs.Write(raw);
+            // úroveň 3: o ~10 % menšie PNG než najrýchlejšia úroveň pri takmer rovnakom čase (text, okná)
+            using (var zs = new ZLibStream(z, ZlibOptions, leaveOpen: true)) zs.Write(raw);
             WriteChunk(ms, "IDAT"u8, z.GetBuffer().AsSpan(0, (int)z.Length));
         }
         WriteChunk(ms, "IEND"u8, ReadOnlySpan<byte>.Empty);

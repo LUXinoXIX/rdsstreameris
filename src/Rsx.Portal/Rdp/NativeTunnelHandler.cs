@@ -37,7 +37,7 @@ public sealed partial class NativeTunnelHandler(TunnelRegistry registry, DataPat
     };
 
     private const int BlobChunk = 6144; // bajtov pred base64
-    private const int MaxOutstandingSyncs = 3;
+    private const int MaxOutstandingSyncs = 2; // menej snímok vo fronte = kratšia odozva; zmeny sa medzitým zlúčia
 
     [GeneratedRegex("[^A-Za-z0-9._-]")]
     private static partial Regex UnsafeChars();
@@ -56,7 +56,15 @@ public sealed partial class NativeTunnelHandler(TunnelRegistry registry, DataPat
     /// <param name="shareKey">Karty s rovnakým kľúčom (to isté prihlásenie do portálu) zdieľajú jedno RDP spojenie.</param>
     public async Task RunAsync(HttpContext http, AppDefinition app, SystemSettings sys, UserIdentity user, string password, ConnectionRequest req, PortalDb db, string shareKey)
     {
-        using var ws = await http.WebSockets.AcceptWebSocketAsync("guacamole");
+        // Kompresia WebSocketu (permessage-deflate): obrázky idú v base64, kompresia vráti jeho +33 % späť
+        // a zmenší aj textové inštrukcie – na pomalšej sieti asi o štvrtinu menej dát. Kontext sa medzi správami
+        // nezdieľa, aby sa obsah jednej správy nedal odhadnúť z veľkosti inej.
+        using var ws = await http.WebSockets.AcceptWebSocketAsync(new WebSocketAcceptContext
+        {
+            SubProtocol = "guacamole",
+            DangerousEnableCompression = true,
+            DisableServerContextTakeover = true,
+        });
         var sendLock = new SemaphoreSlim(1, 1);
         var tunnel = new ActiveTunnel
         {
@@ -196,9 +204,10 @@ public sealed partial class NativeTunnelHandler(TunnelRegistry registry, DataPat
                                     if (rtt >= 0 && rtt < 60_000)
                                     {
                                         rttCount++; rttTotal += rtt; if (rtt > rttMax) rttMax = rtt; if (rtt < rttMin) rttMin = rtt;
-                                        // kĺzavý priemer potvrdenia snímky – nad 120 ms považujeme sieť za pomalú
+                                        // kĺzavý priemer potvrdenia snímky – pomalá sieť až nad 200 ms (do potvrdenia sa ráta aj
+                                        // vykreslenie veľkého snímku v prehliadači, samotné by JPEG zapínať nemalo); späť pod 120 ms
                                         rttEma = rttEma < 0 ? rtt : rttEma * 0.8 + rtt * 0.2;
-                                        encoder.Congested = rttEma > (encoder.Congested ? 80 : 120);
+                                        encoder.Congested = rttCount >= 5 && rttEma > (encoder.Congested ? 120 : 200);
                                     }
                                 }
                                 viewer.Wake(); // ďalší snímok môže ísť hneď, nečakáme na časový limit
@@ -265,6 +274,10 @@ public sealed partial class NativeTunnelHandler(TunnelRegistry registry, DataPat
                                 // príkaz pre okno RemoteApp z lišty: rsx-win,príkaz,id
                                 if (a.Count >= 2 && int.TryParse(a[0], out var wcmd) && uint.TryParse(a[1], out var wid) && wcmd is >= 1 and <= 5)
                                     session.WindowCommand(wid, wcmd);
+                                break;
+                            case "rsx-locks":
+                                // stav Caps/Num/Scroll Lock z prehliadača (tlačidlá Caps Lock a Num Lock sa samy neposielajú)
+                                if (a.Count >= 1 && uint.TryParse(a[0], out var lockFlags)) session.SyncLocks(lockFlags);
                                 break;
                             case "rsx-focus":
                                 // karta dostala fokus: sťahovanie a tlač pôjdu do nej

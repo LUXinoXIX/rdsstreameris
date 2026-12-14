@@ -112,7 +112,7 @@ public static class PortalApi
         {
             var a = db.GetApp(id);
             if (a == null || !CanUse(u, a)) return Results.NotFound();
-            return Results.Ok(new { a.Id, a.Name, a.Icon, a.Printing, a.ClipboardCopy, a.ClipboardPaste, a.Upload, a.Download, a.Drive, native = a.RequiresSmartCard });
+            return Results.Ok(new { a.Id, a.Name, a.Icon, a.Printing, a.ClipboardCopy, a.ClipboardPaste, a.Upload, a.Download, a.Drive, a.StartMaximized, native = a.RequiresSmartCard });
         });
 
         api.MapPost("/apps/{id}/favorite", (string id, ClaimsPrincipal u, PortalDb db, FavoriteRequest req) =>

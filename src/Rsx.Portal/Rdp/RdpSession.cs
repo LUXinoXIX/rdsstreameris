@@ -134,6 +134,8 @@ public sealed unsafe class RdpSession : IDisposable
         if (a.Unicode) RsxRdpNative.KeyUnicode(_handle, a.Code, down ? 1 : 0);
         else RsxRdpNative.KeyScancode(_handle, a.Code, a.Extended ? 1 : 0, down ? 1 : 0);
     }
+    /// <summary>Stav prepínačov klávesnice z prehliadača (1 Scroll, 2 Num, 4 Caps Lock).</summary>
+    public void SyncLocks(uint flags) { if (Connected) RsxRdpNative.KeySync(_handle, flags & 7); }
     public void Resize(int w, int h) { if (Connected) RsxRdpNative.Resize(_handle, w, h); }
     public void SetClipboard(string text) => RsxRdpNative.SetClipboard(_handle, text);
     /// <summary>Spustí ďalšiu RemoteApp v tomto spojení.</summary>

@@ -316,11 +316,20 @@ try {
   note(`iná aplikácia po odpojení: ${await state()}`);
   await page.mouse.click(250, 114);
   await step('23-ina-aplikacia-zatvorena', () => page.keyboard.press('Alt+F4'), 8000);
+  // voľba „Spustiť maximalizovane“: Poznámkový blok sa má otvoriť roztiahnutý na celú kartu
+  {
+    const apps = await (await page.request.get(`${base}/api/admin/apps`)).json();
+    const np = apps.find((a) => a.id === 'notepad');
+    const r = np ? await page.request.put(`${base}/api/admin/apps/notepad`, { headers: { 'X-RSX': '1' }, data: { ...np, startMaximized: true } }) : null;
+    note(`Spustiť maximalizovane zapnuté: ${r ? r.status() : 'aplikácia notepad nenájdená'}`);
+  }
   await page.goto(`${base}/app/notepad`);
   await page.waitForTimeout(25000);
   await shot(page, '24-notepad-znova');
   const st24 = await statsNow();
   note(`Poznámkový blok znova: ${await state()}, plátno ${st24} => ${parseFloat(st24) > 15 ? 'OK – okno je nakreslené' : 'CHYBA – okno je prázdne'}`);
+  const maxed = await barButton('Obnoviť veľkosť').count();
+  note(`spustenie maximalizovane: ${maxed ? 'OK – okno je maximalizované' : 'CHYBA – okno nie je maximalizované'}, okná ${await page.getAttribute('.session-bar', 'data-geom').catch(() => '?')}`);
 
   // tlačidlo Menu otvorí (alebo prepne na) kartu portálu
   const popup = page.context().waitForEvent('page', { timeout: 8000 }).catch(() => null);

@@ -75,6 +75,8 @@ RSX_API void RSX_CALL rsx_fb_unlock(void* h);
 RSX_API void RSX_CALL rsx_mouse(void* h, int32_t x, int32_t y, int32_t buttons);
 RSX_API void RSX_CALL rsx_key_scancode(void* h, uint32_t scancode, int32_t extended, int32_t down);
 RSX_API void RSX_CALL rsx_key_unicode(void* h, uint32_t codepoint, int32_t down);
+/* Nastaví stav prepínačov klávesnice na serveri (bity: 1 Scroll Lock, 2 Num Lock, 4 Caps Lock). */
+RSX_API void RSX_CALL rsx_key_sync(void* h, uint32_t flags);
 RSX_API void RSX_CALL rsx_resize(void* h, int32_t width, int32_t height);
 RSX_API void RSX_CALL rsx_set_clipboard(void* h, const char* utf8);
 /* Príkaz pre okno RemoteApp: 1 aktivovať, 2 minimalizovať, 3 maximalizovať, 4 obnoviť, 5 zavrieť. */

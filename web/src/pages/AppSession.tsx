@@ -16,6 +16,7 @@ interface AppInfo {
   upload: boolean;
   download: boolean;
   drive: boolean;
+  startMaximized?: boolean;
   native: boolean;
 }
 
@@ -51,6 +52,7 @@ const FAILSAFE_CAD = [0xffe3, 0xffe9, 0xffff]; // Ctrl, Alt, Delete
 // Okno RemoteApp tak, ako ho posiela portál (inštrukcia rsx-windows). show: 2 minimalizované, 3 maximalizované, 5 zobrazené.
 interface RemoteWindow { id: number; owner: number; title: string; show: number; x: number; y: number; w: number; h: number; style: number; ex: number; known?: boolean }
 const WS_EX_TOOLWINDOW = 0x80;
+const WS_MAXIMIZEBOX = 0x00010000;
 const WIN_CMD = { activate: 1, minimize: 2, maximize: 3, restore: 4, close: 5 } as const;
 // Hlavné okno aplikácie: bez vlastníka, nie pomocné (tooltip, menu), s titulkom.
 const isMainWindow = (w: RemoteWindow) => w.owner === 0 && !(w.ex & WS_EX_TOOLWINDOW) && w.title !== '' && w.title !== 'RemoteApp Marker Window';
@@ -58,6 +60,8 @@ const isMainWindow = (w: RemoteWindow) => w.owner === 0 && !(w.ex & WS_EX_TOOLWI
 // neposiela vždy (napr. otázka „Uložiť zmeny?“ má len WS_POPUP|WS_SYSMENU), preto rozhoduje titulok.
 const isDialog = (w: RemoteWindow) => w.owner !== 0 && !(w.ex & WS_EX_TOOLWINDOW) && w.title !== '';
 // Ako dlho po pripojení čakáme na prvé okno aplikácie (dovtedy úvodná plocha namiesto prihlasovania Windows).
+/** Posledný známy stav Caps Lock v prehliadači (pre začiatok spojenia, kým nepríde udalosť klávesnice či myši). */
+const CAPS_KEY = 'rsx-capslock';
 const APP_START_TIMEOUT_MS = 90000;
 // Po zatvorení posledného okna počkáme chvíľu (aplikácia môže hneď otvoriť ďalšie okno).
 const APP_END_GRACE_MS = 3000;
@@ -90,6 +94,8 @@ export default function AppSession() {
   // 'starting' = pripojené, ale okno aplikácie ešte nie je (Windows sa prihlasuje); 'shown' = okno je; 'slow' = vypršal limit
   const [appStage, setAppStage] = useState<'starting' | 'shown' | 'slow'>('starting');
   const windowInfo = useRef(false);
+  // okná, ktoré sme už (pri voľbe „Spustiť maximalizovane“) maximalizovali – po opätovnom pripojení ich nemeníme
+  const autoMaximized = useRef(new Set<number>());
   const knownApp = useRef(false);
   const start = () => {
     userDisconnect.current = false;
@@ -175,7 +181,25 @@ export default function AppSession() {
         if (top) tunnel.sendMessage('rsx-win', WIN_CMD.activate, top.id);
       }
       windowInfo.current = true;
-      if (mains.length > 0) { seenMainWindow.current = true; setAppStage('shown'); }
+      // Spustiť maximalizovane: každé nové hlavné okno, ktoré sa dá maximalizovať, roztiahneme na celú kartu.
+      // Prihlasovacie a iné pevné okná (bez tlačidla Maximalizovať) nechávame tak.
+      let maximizing = false;
+      if (app.startMaximized) {
+        for (const w of mains) {
+          if (autoMaximized.current.has(w.id)) continue;
+          autoMaximized.current.add(w.id);
+          if (w.show !== 3 && w.show !== 2 && (w.style & WS_MAXIMIZEBOX)) {
+            tunnel.sendMessage('rsx-win', WIN_CMD.maximize, w.id);
+            maximizing = true;
+          }
+        }
+      }
+      if (mains.length > 0) {
+        seenMainWindow.current = true;
+        // úvodnú plochu necháme chvíľu, kým sa okno maximalizuje (bez preblesknutia malého okna)
+        if (maximizing) window.setTimeout(() => { if (clientRef.current === client) setAppStage('shown'); }, 700);
+        else setAppStage('shown');
+      }
       else if (seenMainWindow.current) {
         // Všetky okná aplikácie sa zavreli: aplikácia skončila (nie chyba spojenia).
         endTimer.current = window.setTimeout(() => {
@@ -192,6 +216,7 @@ export default function AppSession() {
     // Maska: pri viacerých aplikáciách v jednom spojení zakryje okná iných aplikácií (každá karta ukazuje len svoje).
     const mask = document.createElement('canvas');
     mask.className = 'window-mask';
+    mask.style.display = 'none';
     el.appendChild(mask);
     let maskLayers: number[][] | null = null;
     const drawMask = () => {
@@ -201,9 +226,11 @@ export default function AppSession() {
       const scale = display.getScale();
       mask.style.width = `${w * scale}px`;
       mask.style.height = `${h * scale}px`;
-      const g = mask.getContext('2d');
+      const g = mask.getContext('2d', { willReadFrequently: true });
       if (!g) return;
       g.clearRect(0, 0, w, h);
+      // bez masky (jedna aplikácia v spojení) plátno skryjeme – prehliadač ho potom pri každom snímku neskladá
+      mask.style.display = maskLayers ? '' : 'none';
       if (!maskLayers) return;
       // mimo okien tejto aplikácie je všetko čierne (portál tam neposiela zmeny, ostali by staré pixely)
       g.fillStyle = '#000';
@@ -215,7 +242,7 @@ export default function AppSession() {
     // Klik do zakrytej oblasti by aktivoval okno inej aplikácie – takú myš neposielame.
     const covered = (x: number, y: number) => {
       if (!maskLayers) return false;
-      const g = mask.getContext('2d');
+      const g = mask.getContext('2d', { willReadFrequently: true });
       const scale = display.getScale() || 1;
       return !!g && g.getImageData(Math.floor(x / scale), Math.floor(y / scale), 1, 1).data[3] > 0;
     };
@@ -270,6 +297,11 @@ export default function AppSession() {
       if (s === 3) connectedOnce = true;
       if (s === 3) {
         autoRetries.current = 0; setPhase('connected'); fit(); syncClipboardToRemote();
+        // kým sa nepohne myš ani nestlačí kláves, platí posledný známy stav (predvolene vypnutý Caps Lock)
+        sentLocks = -1;
+        let lastCaps = false;
+        try { lastCaps = localStorage.getItem(CAPS_KEY) === '1'; } catch { /* súkromný režim */ }
+        sendLocks(lastCaps);
         window.clearTimeout(startTimer);
         startTimer = window.setTimeout(() => {
           if (clientRef.current !== client || seenMainWindow.current) return;
@@ -336,9 +368,33 @@ export default function AppSession() {
     const touch = new Guacamole.Mouse.Touchscreen(el);
     touch.onEach(['mousedown', 'mousemove', 'mouseup'], (e: any) => client.sendMouseState(e.state, true));
     const keyboard = new Guacamole.Keyboard(document);
-    keyboard.onkeydown = (keysym: number) => { client.sendKeyEvent(1, keysym); };
-    keyboard.onkeyup = (keysym: number) => { client.sendKeyEvent(0, keysym); };
+    // Caps Lock a Num Lock neposielame ako stlačenie (prepínač by sa na serveri prepol inak ako na PC);
+    // serveru namiesto toho posielame skutočný stav z prehliadača (rsx-locks).
+    const LOCK_KEYS = new Set([0xffe5 /* Caps_Lock */, 0xff7f /* Num_Lock */, 0xff14 /* Scroll_Lock */]);
+    keyboard.onkeydown = (keysym: number) => { if (!LOCK_KEYS.has(keysym)) client.sendKeyEvent(1, keysym); };
+    keyboard.onkeyup = (keysym: number) => { if (!LOCK_KEYS.has(keysym)) client.sendKeyEvent(0, keysym); };
     keyboardRef.current = keyboard;
+
+    // Stav Caps Lock: prehliadač ho prezradí pri každej udalosti klávesnice aj myši (getModifierState).
+    // Num Lock držíme na serveri zapnutý – číslice z numerickej klávesnice prichádzajú len pri zapnutom Num Lock
+    // v prehliadači a na Macu Num Lock vôbec nie je.
+    let sentLocks = -1;
+    const sendLocks = (caps: boolean) => {
+      const flags = 2 | (caps ? 4 : 0);
+      if (flags === sentLocks || clientRef.current !== client || !connectedOnce) return;
+      sentLocks = flags;
+      tunnel.sendMessage('rsx-locks', flags);
+    };
+    const onLockEvent = (e: KeyboardEvent | MouseEvent) => {
+      if (typeof e.getModifierState !== 'function') return;
+      const caps = e.getModifierState('CapsLock');
+      try { localStorage.setItem(CAPS_KEY, caps ? '1' : '0'); } catch { /* súkromný režim */ }
+      sendLocks(caps);
+    };
+    document.addEventListener('keydown', onLockEvent, true);
+    document.addEventListener('keyup', onLockEvent, true);
+    el.addEventListener('mousedown', onLockEvent, true);
+    el.addEventListener('mousemove', onLockEvent, { capture: true, passive: true });
 
     // Automatické prispôsobenie rozlíšenia (aj HiDPI).
     const dpr = Math.min(window.devicePixelRatio || 1, 2);
@@ -400,6 +456,10 @@ export default function AppSession() {
       document.removeEventListener('visibilitychange', onVisible);
       window.removeEventListener('beforeunload', onUnload);
       el.removeEventListener('mouseenter', onEnter);
+      document.removeEventListener('keydown', onLockEvent, true);
+      document.removeEventListener('keyup', onLockEvent, true);
+      el.removeEventListener('mousedown', onLockEvent, true);
+      el.removeEventListener('mousemove', onLockEvent, true);
       keyboard.onkeydown = keyboard.onkeyup = null;
       if (clientRef.current === client) clientRef.current = null;
       client.disconnect();
