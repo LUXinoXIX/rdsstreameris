@@ -275,6 +275,10 @@ public sealed partial class NativeTunnelHandler(TunnelRegistry registry, DataPat
                                 if (a.Count >= 2 && int.TryParse(a[0], out var wcmd) && uint.TryParse(a[1], out var wid) && wcmd is >= 1 and <= 5)
                                     session.WindowCommand(wid, wcmd);
                                 break;
+                            case "rsx-note":
+                                // diagnostika z prehliadača (napr. prečo sa okno nemaximalizovalo)
+                                if (a.Count >= 1) log.LogInformation("RDP {App}/{User}: prehliadač: {Note}", app.Id, user.RdpUsername, a[0].Length > 300 ? a[0][..300] : a[0]);
+                                break;
                             case "rsx-locks":
                                 // stav Caps/Num/Scroll Lock z prehliadača (tlačidlá Caps Lock a Num Lock sa samy neposielajú)
                                 if (a.Count >= 1 && uint.TryParse(a[0], out var lockFlags)) session.SyncLocks(lockFlags);

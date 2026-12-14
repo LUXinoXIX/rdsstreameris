@@ -89,9 +89,10 @@ try {
     const st = await p.locator('.session-status').innerText().catch(() => '?');
     const ov = await p.locator('.overlay').count() ? (await p.locator('.overlay').innerText()).replace(/\s+/g, ' ') : 'žiadny';
     const chips = await p.locator('.window-chip').allInnerTexts().catch(() => []);
+    const activeChip = await p.locator('.window-chip.active').allInnerTexts().catch(() => []);
     const ctl = await p.locator('.session-bar button').allInnerTexts().catch(() => []);
     const own = await p.locator('.session-bar').getAttribute('data-windows').catch(() => '?');
-    return `stav: ${st}, overlay: ${ov}, hlavné okná: [${own}], okná v lište: [${chips.join(' | ')}], tlačidlá: [${ctl.join(' | ')}]`;
+    return `stav: ${st}, overlay: ${ov}, hlavné okná: [${own}], okná v lište: [${chips.join(' | ')}], aktívne: [${activeChip.join(' | ')}], tlačidlá: [${ctl.join(' | ')}]`;
   };
   const step = async (name, fn, wait = 3000) => {
     note(`--- krok ${name}`);
