@@ -110,6 +110,7 @@ export interface AppDefinition {
   download: boolean;
   audio: boolean;
   requiresSmartCard: boolean;
+  startMaximized?: boolean;
   enabled: boolean;
   sortOrder: number;
 }

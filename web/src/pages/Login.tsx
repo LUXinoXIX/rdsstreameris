@@ -22,7 +22,11 @@ export default function Login() {
   const [remember, setRemember] = useState(false);
   const [showCode, setShowCode] = useState(false);
   const [error, setError] = useState<string | null>(null);
-  const [info, setInfo] = useState<string | null>(null);
+  const [info, setInfo] = useState<string | null>(() => {
+    const r = new URLSearchParams(location.search).get('reason');
+    return r === 'idle' ? 'Boli ste odhlásený pre nečinnosť. Prihláste sa znova.'
+      : r === 'max' ? 'Uplynul najdlhší povolený čas prihlásenia. Prihláste sa znova.' : null;
+  });
   const [busy, setBusy] = useState(false);
   const [enroll, setEnroll] = useState<{ uri: string; secret: string; qr: string } | null>(null);
   const [backupCodes, setBackupCodes] = useState<string[]>([]);

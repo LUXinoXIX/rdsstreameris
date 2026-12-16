@@ -11,6 +11,8 @@ export interface PortalSettings {
     rememberDeviceDays: number;
     maxFailedCodes: number;
     lockoutMinutes: number;
+    idleLogoutMinutes: number;
+    maxSessionHours: number;
     totp: { issuer: string; allowedDriftSteps: number; requireEnrollment: boolean };
     radius: { server: string; port: number; backupServer?: string; timeoutSeconds: number; pushMode: boolean; nasIdentifier: string };
   };
@@ -64,6 +66,13 @@ export function MfaAdmin() {
             <b>{t}</b><span className="small muted">{d}</span>
           </label>
         ))}
+      </div>
+
+      <h3>Automatické odhlásenie</h3>
+      <p className="muted small">Po uplynutí sa aplikácie vo všetkých kartách odpoja (na serveri bežia ďalej ako odpojená relácia) a používateľ sa musí znova prihlásiť. Minútu, resp. 5 minút vopred dostane upozornenie.</p>
+      <div className="form-grid">
+        <label>Po nečinnosti (minúty, 0 = vypnuté)<input type="number" min={0} max={1440} value={m.idleLogoutMinutes ?? 0} onChange={(e) => set({ idleLogoutMinutes: Math.max(0, Number(e.target.value)) })} /></label>
+        <label>Najdlhšie prihlásenie (hodiny, 0 = bez limitu)<input type="number" min={0} max={240} value={m.maxSessionHours ?? 0} onChange={(e) => set({ maxSessionHours: Math.max(0, Number(e.target.value)) })} /></label>
       </div>
 
       {m.mode !== 'None' && (

@@ -126,6 +126,8 @@ public static partial class AdminApi
             s.Mfa.Radius.SecretProtected = string.IsNullOrEmpty(upd.RadiusSecret) ? current.Mfa.Radius.SecretProtected : auth.ProtectSecret(upd.RadiusSecret);
             if (s.Mfa.Mode == MfaMode.Radius && s.Mfa.Radius.SecretProtected == null) return Results.BadRequest(new { message = "Zadajte zdieľané tajomstvo RADIUS." });
             s.Branding.AssetVersion = current.Branding.AssetVersion;
+            s.Mfa.IdleLogoutMinutes = Math.Clamp(s.Mfa.IdleLogoutMinutes, 0, 1440);
+            s.Mfa.MaxSessionHours = Math.Clamp(s.Mfa.MaxSessionHours, 0, 240);
             db.SaveSettings(s);
             if (current.Mfa.Mode != s.Mfa.Mode)
                 db.Audit(u.Identity!.Name, AuthService.ClientIp(http), "admin.mfa_mode_changed", $"{current.Mfa.Mode} → {s.Mfa.Mode}");

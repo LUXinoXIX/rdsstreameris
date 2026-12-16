@@ -67,6 +67,8 @@ Staré nastavenie (zoznam názvov skupín) sa pri prvom spustení novej verzie p
 | 10 | Aplikácia s „Vyžaduje čítačku kariet“ | Klik stiahne `.rdp`, otvorí sa v mstsc s presmerovaním čítačky (RD Gateway sa nastavuje v Systéme) |
 | 11 | Relácia otvorená v inom klientovi (mstsc) a potom v portáli | Portál upozorní na prevzatie relácie |
 | 12 | Admin → Spojenia → Odpojiť; Admin → Audit | Spojenie sa ukončí; udalosti sú v audite |
+| 13 | Admin → Aplikácie → Upraviť → „Spustiť maximalizovane“ | Hlavné okno aplikácie sa po spustení roztiahne na celú kartu (pevné okná, napr. prihlasovacie, ostanú tak) |
+| 14 | Caps Lock na PC vypnutý, prihlasovacie okno aplikácie | Aplikácia nehlási zapnutý Caps Lock; po zapnutí Caps Lock na PC ho hlási |
 
 ## 5. Tlačový agent (klientske PC)
 

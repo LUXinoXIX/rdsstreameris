@@ -16,8 +16,8 @@ public sealed class UpdateEncoder(bool jpegAllowed)
     private const long RefineAfterMs = 700;         // po tomto čase bez zmeny pošleme oblasť bezstratovo
     private const int JpegQuality = 80;
     private const double ComplexBitsPerPixel = 2.0; // PNG nad 2 bity/pixel = obrazový obsah
-    private const long CongestedArea = 128 * 128;   // na pomalej sieti JPEG už od tejto plochy
-    private const int CongestedPngBytes = 48 * 1024; // … ak by PNG malo aspoň toľko
+    private const long CongestedArea = 256 * 256;   // na pomalej sieti JPEG len pre veľké plochy (napr. celý zoznam)
+    private const int CongestedPngBytes = 96 * 1024; // … ak by PNG malo aspoň toľko (menšie zmeny ostanú ostré)
 
     private readonly bool _jpeg = jpegAllowed && OperatingSystem.IsWindows();
     private readonly List<(DirtyRect Rect, long At)> _recent = new();

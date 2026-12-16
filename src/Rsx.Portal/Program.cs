@@ -182,11 +182,21 @@ app.UseRateLimiter();
 app.UseAuthentication();
 app.UseAuthorization();
 app.UseDefaultFiles();
-app.UseStaticFiles();
+// index.html sa nesmie držať v cache prehliadača – inak po aktualizácii portálu ukazuje staré rozhranie
+// (odkazuje na staré súbory assets). Súbory v assets majú v názve hash, tie sa cachovať môžu.
+var noCacheHtml = new StaticFileOptions
+{
+    OnPrepareResponse = c =>
+    {
+        if (c.File.Name.EndsWith(".html", StringComparison.OrdinalIgnoreCase) || c.File.Name == "sw.js")
+            c.Context.Response.Headers.CacheControl = "no-cache, no-store, must-revalidate";
+    },
+};
+app.UseStaticFiles(noCacheHtml);
 
 app.MapPortalApi();
 app.MapAdminApi();
-app.MapFallbackToFile("index.html");
+app.MapFallbackToFile("index.html", noCacheHtml);
 
 app.Logger.LogInformation("RSX Portál štartuje, dáta: {DataDir}", paths.DataDir);
 app.Run();

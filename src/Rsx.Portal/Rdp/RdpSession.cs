@@ -134,6 +134,8 @@ public sealed unsafe class RdpSession : IDisposable
         if (a.Unicode) RsxRdpNative.KeyUnicode(_handle, a.Code, down ? 1 : 0);
         else RsxRdpNative.KeyScancode(_handle, a.Code, a.Extended ? 1 : 0, down ? 1 : 0);
     }
+    /// <summary>Stav prepínačov klávesnice z prehliadača (1 Scroll, 2 Num, 4 Caps Lock).</summary>
+    public void SyncLocks(uint flags) { if (Connected) RsxRdpNative.KeySync(_handle, flags & 7); }
     public void Resize(int w, int h) { if (Connected) RsxRdpNative.Resize(_handle, w, h); }
     public void SetClipboard(string text) => RsxRdpNative.SetClipboard(_handle, text);
     /// <summary>Spustí ďalšiu RemoteApp v tomto spojení.</summary>
@@ -312,6 +314,7 @@ public sealed unsafe class RdpSession : IDisposable
         var s = From(user);
         if (s == null) return;
         Interlocked.Increment(ref s._paints);
+        if (Interlocked.Read(ref s._inputMark) > 0) Interlocked.CompareExchange(ref s._firstPaintAfterInput, Environment.TickCount64, 0);
         var r = new DirtyRect(x, y, w, h);
         s.AddDirty(r);
         s.MarkTilesReported(r);
@@ -321,7 +324,20 @@ public sealed unsafe class RdpSession : IDisposable
     private static void OnCopy(IntPtr user, int sx, int sy, int w, int h, int dx, int dy)
         => From(user)?.AddCopy(new CopyRect(new DirtyRect(sx, sy, w, h), dx, dy));
 
-    private long _paints;
+    private long _paints, _inputMark, _firstPaintAfterInput;
+    /// <summary>Používateľ niečo stlačil – zmeriame, kedy server prvýkrát prekreslí obraz.</summary>
+    public void MarkInput()
+    {
+        Interlocked.Exchange(ref _firstPaintAfterInput, 0);
+        Interlocked.Exchange(ref _inputMark, Environment.TickCount64);
+    }
+    /// <summary>Čas prvého prekreslenia po poslednom vstupe (0 = ešte nebolo).</summary>
+    public long TakeFirstPaintAfterInput()
+    {
+        long p = Interlocked.Read(ref _firstPaintAfterInput);
+        if (p > 0) Interlocked.Exchange(ref _inputMark, 0);
+        return p;
+    }
     /// <summary>Počet vykreslení zo servera (meranie výkonu).</summary>
     public long Paints => Interlocked.Read(ref _paints);
 

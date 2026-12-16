@@ -154,6 +154,13 @@ fieldset.checks { border: 1px solid var(--border); border-radius: 8px; display: 
   background: var(--surface, #fff); color: inherit; cursor: pointer;
 }
 .window-chip:hover { background: var(--hover, #f2f4f7); }
+/* neaktívne okná šedé, aktívne (má fokus na serveri) jemne modré s hrubším spodným pásikom a tučným písmom */
+.window-chip { color: var(--muted, #667085); background: color-mix(in srgb, var(--muted) 12%, transparent); border-bottom: 3px solid transparent; }
+.window-chip.active {
+  color: var(--accent, #1d4ed8); font-weight: 600;
+  background: color-mix(in srgb, var(--accent, #1d4ed8) 14%, transparent);
+  border-color: color-mix(in srgb, var(--accent, #1d4ed8) 45%, transparent); border-bottom-color: var(--accent, #1d4ed8);
+}
 .window-chip.minimized { opacity: 0.6; font-style: italic; }
 
 /* Maska okien iných aplikácií nad obrazom relácie (kliky prechádzajú na obraz). */
@@ -181,3 +188,8 @@ fieldset.checks { border: 1px solid var(--border); border-radius: 8px; display: 
 .assign-manual { display: flex; gap: 6px; align-items: center; flex-wrap: wrap; padding: 8px 10px; }
 .assign-results .pad { padding: 8px 10px; }
 .assign-results .notice { margin: 6px; }
+
+/* Upozornenie pred automatickým odhlásením (nad aplikáciou aj nad menu). */
+.session-guard { position: fixed; inset: 0; background: rgba(0, 0, 0, 0.35); display: flex; align-items: center; justify-content: center; z-index: 1000; }
+.session-guard-card { background: var(--card, #fff); color: var(--text, #111); border-radius: 12px; padding: 20px 24px; max-width: 420px; box-shadow: 0 10px 40px rgba(0, 0, 0, 0.3); }
+.session-guard-card p { margin: 10px 0 16px; }

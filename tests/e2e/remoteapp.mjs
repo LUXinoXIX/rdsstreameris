@@ -89,9 +89,10 @@ try {
     const st = await p.locator('.session-status').innerText().catch(() => '?');
     const ov = await p.locator('.overlay').count() ? (await p.locator('.overlay').innerText()).replace(/\s+/g, ' ') : 'žiadny';
     const chips = await p.locator('.window-chip').allInnerTexts().catch(() => []);
+    const activeChip = await p.locator('.window-chip.active').allInnerTexts().catch(() => []);
     const ctl = await p.locator('.session-bar button').allInnerTexts().catch(() => []);
     const own = await p.locator('.session-bar').getAttribute('data-windows').catch(() => '?');
-    return `stav: ${st}, overlay: ${ov}, hlavné okná: [${own}], okná v lište: [${chips.join(' | ')}], tlačidlá: [${ctl.join(' | ')}]`;
+    return `stav: ${st}, overlay: ${ov}, hlavné okná: [${own}], okná v lište: [${chips.join(' | ')}], aktívne: [${activeChip.join(' | ')}], tlačidlá: [${ctl.join(' | ')}]`;
   };
   const step = async (name, fn, wait = 3000) => {
     note(`--- krok ${name}`);
@@ -179,6 +180,9 @@ try {
   const after = await masked();
   await resizeWindow(page2, '11c-zmena-velkosti-druha-karta');
   // posúvanie mriežky znakov (klasický Win32 ovládací prvok – server posiela posun obsahu)
+  const geom2 = JSON.parse((await page2.locator('.session-bar').getAttribute('data-geom')) || '[]');
+  if (geom2[0]) await page2.mouse.click(geom2[0][0] + 60, geom2[0][1] + 112); // bunka v mriežke znakov
+  note(`okno Mapy znakov na obrazovke: ${JSON.stringify(geom2)}`);
   for (let i = 0; i < 4; i++) { await page2.keyboard.press('PageDown'); await page2.waitForTimeout(250); }
   await page2.waitForTimeout(1500);
   await shot(page2, '11d-mriezka-posunuta');
@@ -313,11 +317,20 @@ try {
   note(`iná aplikácia po odpojení: ${await state()}`);
   await page.mouse.click(250, 114);
   await step('23-ina-aplikacia-zatvorena', () => page.keyboard.press('Alt+F4'), 8000);
+  // voľba „Spustiť maximalizovane“: Poznámkový blok sa má otvoriť roztiahnutý na celú kartu
+  {
+    const apps = await (await page.request.get(`${base}/api/admin/apps`)).json();
+    const np = apps.find((a) => a.id === 'notepad');
+    const r = np ? await page.request.put(`${base}/api/admin/apps/notepad`, { headers: { 'X-RSX': '1' }, data: { ...np, startMaximized: true } }) : null;
+    note(`Spustiť maximalizovane zapnuté: ${r ? r.status() : 'aplikácia notepad nenájdená'}`);
+  }
   await page.goto(`${base}/app/notepad`);
   await page.waitForTimeout(25000);
   await shot(page, '24-notepad-znova');
   const st24 = await statsNow();
   note(`Poznámkový blok znova: ${await state()}, plátno ${st24} => ${parseFloat(st24) > 15 ? 'OK – okno je nakreslené' : 'CHYBA – okno je prázdne'}`);
+  const maxed = await barButton('Obnoviť veľkosť').count();
+  note(`spustenie maximalizovane: ${maxed ? 'OK – okno je maximalizované' : 'CHYBA – okno nie je maximalizované'}, okná ${await page.getAttribute('.session-bar', 'data-geom').catch(() => '?')}`);
 
   // tlačidlo Menu otvorí (alebo prepne na) kartu portálu
   const popup = page.context().waitForEvent('page', { timeout: 8000 }).catch(() => null);
@@ -325,7 +338,16 @@ try {
   const portal = await popup;
   if (portal) { await portal.waitForURL((u) => u.protocol !== 'about:', { timeout: 8000 }).catch(() => {}); await portal.waitForLoadState().catch(() => {}); }
   note(`tlačidlo Menu: ${portal ? `OK – otvorená karta portálu ${new URL(portal.url()).pathname}` : 'CHYBA – karta portálu sa neotvorila'}`);
-  if (portal) { await shot(portal, '25-menu-portal'); await portal.close(); }
+  if (portal) {
+    await shot(portal, '25-menu-portal');
+    // odhlásenie v karte portálu: aplikácia v druhej karte sa má hneď odpojiť a ukázať „Boli ste odhlásený“
+    await portal.locator('button', { hasText: 'Odhlásiť' }).first().click({ timeout: 5000 }).catch((e) => note(`Odhlásiť: ${e}`));
+    await page.waitForTimeout(5000);
+    await shot(page, '26-po-odhlaseni');
+    const lo = await page.locator('.overlay', { hasText: 'Boli ste odhlásený' }).count();
+    note(`po odhlásení v inej karte: ${await state()} => ${lo ? 'OK – aplikácia odpojená, výzva na prihlásenie' : 'CHYBA – aplikácia ostala pripojená'}`);
+    await portal.close();
+  }
 
   ok = true;
 } catch (e) {

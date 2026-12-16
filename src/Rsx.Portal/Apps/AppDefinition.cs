@@ -31,6 +31,8 @@ public sealed class AppDefinition
     public bool Audio { get; set; } = true;
     /// <summary>Vyžaduje čítačku kariet: otvára sa cez .rdp v natívnom RDP klientovi.</summary>
     public bool RequiresSmartCard { get; set; }
+    /// <summary>Hlavné okno aplikácie sa po spustení roztiahne na celú kartu (len okná, ktoré sa dajú maximalizovať).</summary>
+    public bool StartMaximized { get; set; }
     public bool Enabled { get; set; } = true;
     public int SortOrder { get; set; }
 }

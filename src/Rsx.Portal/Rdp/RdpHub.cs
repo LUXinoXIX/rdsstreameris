@@ -68,6 +68,7 @@ public sealed class SharedRdp
     private readonly Dictionary<uint, string> _windowLaunch = new();  // id okna → aplikácia spustená tesne pred ním (len na zakrytie)
     private readonly List<AppDefinition> _pendingExec = new();         // spustiť po pripojení
     private uint[] _zOrder = Array.Empty<uint>();
+    private uint _active; // aktívne okno RemoteApp (má fokus) – zvýrazní sa v lište okien
     private RdpPointer? _pointer;
     private RdpResized? _size;
     private readonly ILogger _log;
@@ -236,7 +237,9 @@ public sealed class SharedRdp
                         return;
                     }
                 case RdpZOrder z:
-                    if (z.Order != null) { _zOrder = z.Order; MarkWindowsChanged(); }
+                    if (z.Order != null) _zOrder = z.Order;
+                    if (z.Active is uint act) _active = act;
+                    if (z.Order != null || z.Active != null) MarkWindowsChanged();
                     return;
                 case RdpState st when st.State == 1:
                     Connected = true;
@@ -368,7 +371,7 @@ public sealed class SharedRdp
                 .Where(w => w.Show != 0 && w.Show != 2 && w.W > 0 && w.H > 0)
                 .OrderByDescending(w => rank.TryGetValue(w.Id, out var r) ? r : int.MaxValue)
                 .Select(w => new[] { w.X, w.Y, w.W, w.H, Mine(w) ? 1 : 0 });
-            return JsonSerializer.Serialize(new { wins = mine, layers });
+            return JsonSerializer.Serialize(new { wins = mine, layers, active = _active });
         }
     }
 
