@@ -81,6 +81,9 @@ jobs:
           npm run build
 
       - name: Testy
+        # RSX_SCARD_DLL: test čítačky kariet volá skutočnú rsxscard.dll (WinSCard → protokol → agent)
+        env:
+          RSX_SCARD_DLL: ${{ github.workspace }}/native/build/Release/rsxscard.dll
         run: dotnet test Rsx.slnx -c Release
 
       - name: Publish portálu a agenta (self-contained win-x64)

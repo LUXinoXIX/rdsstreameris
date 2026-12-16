@@ -5,6 +5,7 @@
     <ImplicitUsings>enable</ImplicitUsings>
     <Nullable>enable</Nullable>
     <IsPackable>false</IsPackable>
+    <AllowUnsafeBlocks>true</AllowUnsafeBlocks>
   </PropertyGroup>
 
   <ItemGroup>
@@ -15,6 +16,12 @@
 
   <ItemGroup>
     <ProjectReference Include="..\..\src\Rsx.Portal\Rsx.Portal.csproj" />
+  </ItemGroup>
+
+  <!-- protokol čítačky kariet z agenta (agent je Windows aplikácia, testujeme len jeho prenositeľnú časť) -->
+  <ItemGroup>
+    <Compile Include="..\..\src\Rsx.PrintAgent\SmartCard\ScardProtocol.cs" Link="Agent\ScardProtocol.cs" />
+    <Compile Include="..\..\src\Rsx.PrintAgent\SmartCard\ScardBridge.cs" Link="Agent\ScardBridge.cs" />
   </ItemGroup>
 
   <ItemGroup>
