@@ -14,7 +14,12 @@ public sealed record UserIdentity(
     string DisplayName,
     string RdpUsername,   // meno pre RDP prihlásenie
     string? RdpDomain,
-    IReadOnlyList<string> Groups);
+    IReadOnlyList<string> Groups,
+    string? UserSid = null,
+    IReadOnlyList<string>? GroupSids = null)
+{
+    public IReadOnlyList<string> GroupSidList => GroupSids ?? Array.Empty<string>();
+}
 
 public enum PasswordStatus { Ok, Invalid, Expired, MustChange, Locked, Disabled, Error }
 
@@ -87,8 +92,10 @@ public sealed class WindowsPasswordVerifier(IOptions<PortalOptions> options, ILo
         {
             using var identity = new WindowsIdentity(token);
             var groups = new List<string>();
+            var groupSids = new List<string>();
             foreach (var sid in identity.Groups ?? new IdentityReferenceCollection())
             {
+                groupSids.Add(sid.Value);
                 try { groups.Add(UserNameParser.ShortGroupName(sid.Translate(typeof(NTAccount)).Value)); }
                 catch (IdentityNotMappedException) { }
             }
@@ -97,7 +104,8 @@ public sealed class WindowsPasswordVerifier(IOptions<PortalOptions> options, ILo
             var samDomain = bs > 0 ? full[..bs] : domain;
             var sam = bs > 0 ? full[(bs + 1)..] : user;
             return Task.FromResult(new PasswordResult(PasswordStatus.Ok,
-                new UserIdentity(full, sam, sam, samDomain, groups.Distinct(StringComparer.OrdinalIgnoreCase).ToList())));
+                new UserIdentity(full, sam, sam, samDomain, groups.Distinct(StringComparer.OrdinalIgnoreCase).ToList(),
+                    identity.User?.Value, groupSids.Distinct(StringComparer.OrdinalIgnoreCase).ToList())));
         }
         finally
         {
@@ -173,7 +181,7 @@ public sealed class LdapPasswordVerifier(IOptions<PortalOptions> options, ILogge
             var filter = isUpn
                 ? $"(&(objectCategory=person)(userPrincipalName={Escape(user)}))"
                 : $"(&(objectCategory=person)(sAMAccountName={Escape(sam)}))";
-            var search = (SearchResponse)conn.SendRequest(new SearchRequest(o.BaseDn, filter, SearchScope.Subtree, "distinguishedName", "displayName", "sAMAccountName"));
+            var search = (SearchResponse)conn.SendRequest(new SearchRequest(o.BaseDn, filter, SearchScope.Subtree, "distinguishedName", "displayName", "sAMAccountName", "objectSid"));
             if (search.Entries.Count == 0) return Task.FromResult(new PasswordResult(PasswordStatus.Error, Message: "Účet sa v AD nenašiel."));
             var entry = search.Entries[0];
             string dn = entry.DistinguishedName;
@@ -187,9 +195,15 @@ public sealed class LdapPasswordVerifier(IOptions<PortalOptions> options, ILogge
                 .Select(e => Attr(e, "sAMAccountName") ?? Attr(e, "cn") ?? "")
                 .Where(g => g.Length > 0).Distinct(StringComparer.OrdinalIgnoreCase).ToList();
 
+            // SID používateľa a všetkých jeho skupín (tokenGroups: vnorené aj primárna skupina).
+            string? userSid = SidUtil.FromAttribute(entry, "objectSid");
+            List<string>? groupSids = null;
+            try { groupSids = AdDirectory.TokenGroups(conn, dn); }
+            catch (Exception ex) { log.LogWarning(ex, "tokenGroups pre {User} sa nepodarilo načítať, prístup k aplikáciám sa určí podľa názvov skupín", samName); }
+
             string? netbios = domain ?? options.Value.DefaultDomain;
             return Task.FromResult(new PasswordResult(PasswordStatus.Ok,
-                new UserIdentity(netbios != null ? $"{netbios}\\{samName}" : samName, display, samName, netbios, groups)));
+                new UserIdentity(netbios != null ? $"{netbios}\\{samName}" : samName, display, samName, netbios, groups, userSid, groupSids)));
         }
         catch (LdapException ex) when (ex.ErrorCode == 49)
         {
@@ -242,7 +256,7 @@ public sealed class DemoPasswordVerifier(IOptions<PortalOptions> options) : IPas
     {
         var u = options.Value.DemoUsers.FirstOrDefault(x => string.Equals(x.Username, username.Trim(), StringComparison.OrdinalIgnoreCase));
         if (u == null || !CryptographicEquals(u.Password, password)) return Task.FromResult(new PasswordResult(PasswordStatus.Invalid));
-        return Task.FromResult(new PasswordResult(PasswordStatus.Ok, new UserIdentity(u.Username, u.Username, u.Username, options.Value.InitialSystem.RdpDomain, u.Groups)));
+        return Task.FromResult(new PasswordResult(PasswordStatus.Ok, new UserIdentity(u.Username, u.DisplayName ?? u.Username, u.Username, options.Value.InitialSystem.RdpDomain, u.Groups)));
     }
 
     public Task<string?> ChangePasswordAsync(string username, string oldPassword, string newPassword, CancellationToken ct) =>

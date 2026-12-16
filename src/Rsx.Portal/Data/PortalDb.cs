@@ -45,6 +45,8 @@ public sealed class PortalDb
             CREATE TABLE IF NOT EXISTS audit (id INTEGER PRIMARY KEY AUTOINCREMENT, ts TEXT NOT NULL, username TEXT, ip TEXT, action TEXT NOT NULL, detail TEXT);
             CREATE INDEX IF NOT EXISTS audit_ts ON audit(ts);
             """);
+        // Jednorazový prevod aplikácií zo starého formátu (AllowedGroups) na priradenia.
+        foreach (var a in GetApps()) SaveApp(a);
     }
 
     private static void Exec(SqliteConnection c, string sql, params (string, object?)[] p)
@@ -63,8 +65,19 @@ public sealed class PortalDb
         cmd.CommandText = "SELECT json FROM apps";
         using var r = cmd.ExecuteReader();
         var list = new List<AppDefinition>();
-        while (r.Read()) list.Add(JsonSerializer.Deserialize<AppDefinition>(r.GetString(0), Json)!);
+        while (r.Read()) list.Add(UpgradeLegacy(JsonSerializer.Deserialize<AppDefinition>(r.GetString(0), Json)!));
         return list.OrderBy(a => a.SortOrder).ThenBy(a => a.Name, StringComparer.CurrentCultureIgnoreCase).ToList();
+    }
+
+    /// <summary>Starý formát AllowedGroups (názvy skupín) → priradenia skupín bez SID.</summary>
+    internal static AppDefinition UpgradeLegacy(AppDefinition a)
+    {
+        if (a.AllowedGroups == null) return a;
+        foreach (var g in a.AllowedGroups.Select(g => g.Trim()).Where(g => g.Length > 0))
+            if (!a.Assignments.Any(x => x.Kind == AssignmentKind.Group && string.Equals(x.Name, g, StringComparison.OrdinalIgnoreCase)))
+                a.Assignments.Add(new AppAssignment { Kind = AssignmentKind.Group, Name = g });
+        a.AllowedGroups = null;
+        return a;
     }
 
     public AppDefinition? GetApp(string id) => GetApps().FirstOrDefault(a => a.Id == id);
