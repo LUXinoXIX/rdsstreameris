@@ -1,0 +1,9 @@
+<Solution>
+  <Folder Name="/src/">
+    <Project Path="src/Rsx.Portal/Rsx.Portal.csproj" />
+    <Project Path="src/Rsx.PrintAgent/Rsx.PrintAgent.csproj" />
+  </Folder>
+  <Folder Name="/tests/">
+    <Project Path="tests/Rsx.Portal.Tests/Rsx.Portal.Tests.csproj" />
+  </Folder>
+</Solution>

@@ -1,0 +1,406 @@
+name: build
+
+on:
+  push:
+    branches: [main, 'claude/**']
+    tags: ['v*']
+  pull_request:
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+env:
+  INNO_VERSION: 7.1.0
+  VCPKG_BINARY_SOURCES: clear;files,${{ github.workspace }}/.vcpkg-cache,readwrite
+
+jobs:
+  build:
+    name: Build, testy a inštalátory
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v7
+
+      - uses: actions/setup-dotnet@v6
+        with:
+          dotnet-version: 10.0.x
+
+      - uses: actions/setup-node@v7
+        with:
+          node-version: 22
+
+      - name: Verzia
+        shell: pwsh
+        run: |
+          $v = if ($env:GITHUB_REF -like 'refs/tags/v*') { $env:GITHUB_REF_NAME.TrimStart('v') } else { "0.1.$env:GITHUB_RUN_NUMBER" }
+          "VERSION=$v" | Out-File -Append $env:GITHUB_ENV -Encoding utf8
+          Write-Host "Verzia $v"
+
+      - name: Cache vcpkg (FreeRDP, OpenSSL, zlib)
+        id: vcpkgcache
+        uses: actions/cache/restore@v5
+        with:
+          path: .vcpkg-cache
+          key: vcpkg-freerdp-${{ runner.os }}-${{ hashFiles('native/rsxrdp/vcpkg-ref.txt', 'native/rsxrdp/triplets/*.cmake') }}
+          restore-keys: vcpkg-freerdp-${{ runner.os }}-
+
+      - name: FreeRDP 3 pre Windows (vcpkg)
+        shell: pwsh
+        run: |
+          New-Item -ItemType Directory -Force .vcpkg-cache | Out-Null
+          & "$env:VCPKG_INSTALLATION_ROOT\vcpkg.exe" install "freerdp[client]:x64-windows-rsx" --overlay-triplets=native/rsxrdp/triplets --clean-after-build
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+
+      - name: Uložiť cache vcpkg hneď (aj keď neskorší krok zlyhá)
+        if: steps.vcpkgcache.outputs.cache-hit != 'true'
+        uses: actions/cache/save@v5
+        with:
+          path: .vcpkg-cache
+          key: vcpkg-freerdp-${{ runner.os }}-${{ hashFiles('native/rsxrdp/vcpkg-ref.txt', 'native/rsxrdp/triplets/*.cmake') }}
+
+      - name: Natívna RDP knižnica rsxrdp.dll
+        shell: pwsh
+        run: |
+          cmake -S native/rsxrdp -B native/build -A x64 "-DCMAKE_TOOLCHAIN_FILE=$env:VCPKG_INSTALLATION_ROOT\scripts\buildsystems\vcpkg.cmake" -DVCPKG_TARGET_TRIPLET=x64-windows-rsx "-DVCPKG_OVERLAY_TRIPLETS=$pwd\native\rsxrdp\triplets"
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          cmake --build native/build --config Release
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+
+      - name: Frontend (React + Vite)
+        working-directory: web
+        run: |
+          npm ci
+          npm run build
+
+      - name: Testy
+        run: dotnet test Rsx.slnx -c Release
+
+      - name: Publish portálu a agenta (self-contained win-x64)
+        shell: pwsh
+        run: |
+          dotnet publish src/Rsx.Portal/Rsx.Portal.csproj -c Release -r win-x64 --self-contained -p:Version=$env:VERSION -o out/portal
+          dotnet publish src/Rsx.PrintAgent/Rsx.PrintAgent.csproj -c Release -r win-x64 --self-contained -p:Version=$env:VERSION `
+            -p:PublishSingleFile=true -p:IncludeNativeLibrariesForSelfExtract=true -p:EnableCompressionInSingleFile=true -o out/agent
+          # Natívne jadro: rsxrdp.dll + FreeRDP/WinPR/OpenSSL/zlib DLL + VC++ runtime (app-local, bez inštalácie redistu)
+          Copy-Item native/build/Release/rsxrdp.dll out/portal/
+          Copy-Item "$env:VCPKG_INSTALLATION_ROOT\installed\x64-windows-rsx\bin\*.dll" out/portal/
+          # OpenSSL legacy provider (RC4/MD4) – bez neho zlyhá RDS licencovanie a NTLM
+          $legacy = Get-ChildItem "$env:VCPKG_INSTALLATION_ROOT\installed\x64-windows-rsx" -Recurse -Filter legacy.dll -ErrorAction SilentlyContinue |
+            Where-Object { $_.FullName -notmatch '\\debug\\' } | Select-Object -First 1
+          if (-not $legacy) {
+            Write-Host '--- súbory balíka openssl ---'
+            Get-Content (Get-ChildItem "$env:VCPKG_INSTALLATION_ROOT\installed\vcpkg\info\openssl_*_x64-windows-rsx.list").FullName | Select-String -Pattern 'dll|module' | Write-Host
+            Write-Error 'OpenSSL legacy.dll sa nenašiel'; exit 1
+          }
+          New-Item -ItemType Directory -Force out/portal/ossl-modules | Out-Null
+          Copy-Item $legacy.FullName out/portal/ossl-modules/
+          Write-Host "OpenSSL legacy provider: $($legacy.FullName)"
+          $vs = & "${env:ProgramFiles(x86)}\Microsoft Visual Studio\Installer\vswhere.exe" -latest -property installationPath
+          $crt = Get-ChildItem "$vs\VC\Redist\MSVC\*\x64\Microsoft.VC14*.CRT" -Directory | Sort-Object FullName | Select-Object -Last 1
+          Copy-Item "$($crt.FullName)\*.dll" out/portal/
+          Get-ChildItem out/portal/*.dll | Where-Object { $_.Name -notlike 'System.*' -and $_.Name -notlike 'Microsoft.*' } | Format-Table Name, Length
+
+      - name: Kontrola RDP jadra (RC4/MD4 pre RDS licencovanie a NTLM)
+        shell: pwsh
+        run: |
+          $env:PATH = "$pwd\out\portal;$env:PATH"
+          Add-Type -TypeDefinition @'
+          using System; using System.Runtime.InteropServices;
+          public static class RsxCheck {
+            [DllImport("rsxrdp.dll", CallingConvention = CallingConvention.Cdecl)] public static extern IntPtr rsx_version();
+          }
+          '@
+          $v = [System.Runtime.InteropServices.Marshal]::PtrToStringUTF8([RsxCheck]::rsx_version())
+          Write-Host "rsxrdp: $v"
+          if ($v -notmatch 'RC4 OK, MD4 OK') { Write-Error "RDP jadro nemá RC4/MD4: $v"; exit 1 }
+
+      - name: Referenčný FreeRDP klient pre test (ak ho vcpkg zostavil)
+        shell: pwsh
+        run: |
+          $exes = Get-ChildItem "$env:VCPKG_INSTALLATION_ROOT\installed\x64-windows-rsx" -Recurse -Include *freerdp*.exe -ErrorAction SilentlyContinue |
+            Where-Object { $_.FullName -notmatch '\\debug\\' }
+          $exes | ForEach-Object { Write-Host $_.FullName }
+          New-Item -ItemType Directory -Force out/portal/refclient | Out-Null
+          $exes | ForEach-Object { Copy-Item $_.FullName out/portal/refclient/ }
+
+      - uses: actions/upload-artifact@v7
+        with:
+          name: portal-build
+          path: out/portal
+          retention-days: 3
+
+      - name: Inno Setup 7 (NuGet Tools.InnoSetup)
+        shell: pwsh
+        run: |
+          $nupkg = "$env:RUNNER_TEMP\inno.zip"
+          Invoke-WebRequest "https://api.nuget.org/v3-flatcontainer/tools.innosetup/$env:INNO_VERSION/tools.innosetup.$env:INNO_VERSION.nupkg" -OutFile $nupkg
+          Expand-Archive $nupkg -DestinationPath "$env:RUNNER_TEMP\inno" -Force
+          "ISCC=$env:RUNNER_TEMP\inno\tools\ISCC.exe" | Out-File -Append $env:GITHUB_ENV -Encoding utf8
+
+      - name: Inštalátory
+        shell: pwsh
+        run: |
+          & $env:ISCC /Qp "/DAppVersion=$env:VERSION" "/DPortalDir=$pwd\out\portal" installer\server\RsxServer.iss
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          & $env:ISCC /Qp "/DAppVersion=$env:VERSION" "/DAgentDir=$pwd\out\agent" installer\client\RsxPrintAgent.iss
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          Get-ChildItem out\installers | Format-Table Name, Length
+
+      - uses: actions/upload-artifact@v7
+        with:
+          name: installers-${{ env.VERSION }}
+          path: out/installers/*.exe
+          retention-days: 30
+
+      - name: Predbežné vydanie (GitHub Release)
+        if: github.event_name == 'push' || github.event_name == 'workflow_dispatch'
+        continue-on-error: true
+        shell: pwsh
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          $tag = if ($env:GITHUB_REF -like 'refs/tags/v*') { $env:GITHUB_REF_NAME } else { "v$env:VERSION-test" }
+          $notes = "Automatický build z vetvy $env:GITHUB_REF_NAME (commit $env:GITHUB_SHA). Testovacia verzia – návod v docs/INSTALACIA.md."
+          gh release create $tag (Get-ChildItem out\installers\*.exe).FullName --repo $env:GITHUB_REPOSITORY --target $env:GITHUB_SHA `
+            --title "RSX Portál $env:VERSION (test)" --notes $notes --prerelease
+
+  e2e-remoteapp:
+    name: Test RemoteApp v prehliadači (Windows runner)
+    needs: build
+    runs-on: windows-latest
+    timeout-minutes: 25
+    steps:
+      - uses: actions/checkout@v7
+
+      - uses: actions/setup-node@v7
+        with:
+          node-version: 22
+
+      - uses: actions/download-artifact@v7
+        with:
+          name: portal-build
+          path: portal
+
+      - name: Zapnúť RDP a RemoteApp, vytvoriť testovací účet
+        shell: pwsh
+        run: |
+          $pw = 'Rx!' + [guid]::NewGuid().ToString('N').Substring(0, 20)
+          Write-Host "::add-mask::$pw"
+          "TEST_USER=rsxtest" | Out-File -Append $env:GITHUB_ENV -Encoding utf8
+          "TEST_PASS=$pw" | Out-File -Append $env:GITHUB_ENV -Encoding utf8
+          $sec = ConvertTo-SecureString $pw -AsPlainText -Force
+          New-LocalUser -Name rsxtest -Password $sec -PasswordNeverExpires -AccountNeverExpires | Out-Null
+          Add-LocalGroupMember -Group Administrators -Member rsxtest
+          Add-LocalGroupMember -Group 'Remote Desktop Users' -Member rsxtest
+          $ts = 'HKLM:\System\CurrentControlSet\Control\Terminal Server'
+          Set-ItemProperty $ts -Name fDenyTSConnections -Value 0
+          Set-ItemProperty $ts -Name fSingleSessionPerUser -Value 0
+          $pol = 'HKLM:\SOFTWARE\Policies\Microsoft\Windows NT\Terminal Services'
+          New-Item $pol -Force | Out-Null
+          Set-ItemProperty $pol -Name fAllowUnlistedRemotePrograms -Value 1 -Type DWord
+          Set-ItemProperty $pol -Name fDisableCdm -Value 0 -Type DWord
+          $allow = 'HKLM:\SOFTWARE\Microsoft\Windows NT\CurrentVersion\Terminal Server\TSAppAllowList'
+          New-Item $allow -Force | Out-Null
+          Set-ItemProperty $allow -Name fDisabledAllowList -Value 1 -Type DWord
+          Set-Service TermService -StartupType Manual
+          Restart-Service TermService -Force
+          Start-Sleep 5
+          Get-Service TermService | Format-Table Name, Status
+          Get-CimInstance Win32_OperatingSystem | Format-List Caption, Version
+          Test-NetConnection 127.0.0.1 -Port 3389 | Format-List TcpTestSucceeded
+
+      - name: Spustiť portál a test v prehliadači (Playwright)
+        shell: pwsh
+        run: |
+          $data = "$env:RUNNER_TEMP\rsxdata"
+          New-Item -ItemType Directory -Force $data | Out-Null
+          $cfg = @{
+            Urls = 'http://127.0.0.1:5080'
+            Portal = @{
+              AuthProvider = 'Demo'
+              AdminGroups = @('RSX-Admins')
+              RdpLogLevel = 'TRACE'
+              DemoUsers = @(@{ Username = $env:TEST_USER; Password = $env:TEST_PASS; Groups = @('RSX-Admins') })
+              InitialSystem = @{ RdpHost = '127.0.0.1'; RdpDomain = $env:COMPUTERNAME }
+            }
+          }
+          $cfg | ConvertTo-Json -Depth 6 | Out-File "$data\config.json" -Encoding utf8
+          Push-Location tests/e2e
+          npm install --no-audit --no-fund 2>&1 | Out-Null
+          npx playwright install chromium 2>&1 | Select-Object -Last 2
+          Pop-Location
+          $env:RSX_DATA_DIR = $data
+          $env:RSX_FB_DUMP_DIR = "$env:GITHUB_WORKSPACE\e2e-out\fb-default"
+          $portal = Start-Process -FilePath "$pwd\portal\RsxPortal.exe" -WorkingDirectory "$pwd\portal" -PassThru `
+            -RedirectStandardOutput "$env:RUNNER_TEMP\portal-stdout.log" -RedirectStandardError "$env:RUNNER_TEMP\portal-stderr.log"
+          $up = $false
+          for ($i = 0; $i -lt 40 -and -not $up; $i++) {
+            Start-Sleep 2
+            try { $up = (Invoke-WebRequest http://127.0.0.1:5080/login -UseBasicParsing -TimeoutSec 3).StatusCode -eq 200 } catch { }
+          }
+          Write-Host "Portál beží: $up, proces ukončený: $($portal.HasExited)"
+          $env:OUT_DIR = "$env:GITHUB_WORKSPACE\e2e-out"
+          $env:SHOT_PREFIX = 'default-'
+          node tests/e2e/remoteapp.mjs
+          $code = $LASTEXITCODE
+          Write-Host "Portál po teste ukončený: $($portal.HasExited) (kód $($portal.ExitCode))"
+          exit $code
+
+      - name: Referenčný test s mstsc (dostane mstsc okenné príkazy servera?)
+        if: always()
+        continue-on-error: true
+        shell: pwsh
+        run: |
+          $sid = (qwinsta rsxtest 2>$null | Select-String 'rsxtest' | ForEach-Object { ($_.Line.Trim() -split '\s+') | Where-Object { $_ -match '^\d+$' } | Select-Object -First 1 }) | Select-Object -First 1
+          if ($sid) { Write-Host "odhlasujem reláciu $sid"; logoff $sid; Start-Sleep 8 }
+          # uložené heslo pre NTLM (localhost) a bez otázok na certifikát
+          $cd = 'HKLM:\SOFTWARE\Policies\Microsoft\Windows\CredentialsDelegation'
+          New-Item -Path "$cd\AllowSavedCredentialsWhenNTLMOnly" -Force | Out-Null
+          Set-ItemProperty $cd -Name AllowSavedCredentialsWhenNTLMOnly -Value 1 -Type DWord
+          Set-ItemProperty $cd -Name ConcatenateDefaults_AllowSavedNTLMOnly -Value 1 -Type DWord
+          Set-ItemProperty "$cd\AllowSavedCredentialsWhenNTLMOnly" -Name 1 -Value 'TERMSRV/*'
+          gpupdate /force | Out-Null
+          # nové varovanie pri otváraní .rdp súborov (2025) – súhlas vopred
+          New-Item 'HKCU:\Software\Microsoft\Terminal Server Client' -Force | Out-Null
+          Set-ItemProperty 'HKCU:\Software\Microsoft\Terminal Server Client' -Name RdpLaunchConsentAccepted -Value 1 -Type DWord
+          $tsc = 'HKLM:\SOFTWARE\Policies\Microsoft\Windows NT\Terminal Services\Client'
+          New-Item $tsc -Force | Out-Null
+          Set-ItemProperty $tsc -Name RedirectionWarningDialogVersion -Value 1 -Type DWord
+          cmdkey /generic:TERMSRV/127.0.0.1 /user:"$env:COMPUTERNAME\$env:TEST_USER" /pass:"$env:TEST_PASS" | Out-Null
+          @"
+          full address:s:127.0.0.1
+          username:s:$env:COMPUTERNAME\$env:TEST_USER
+          remoteapplicationmode:i:1
+          remoteapplicationprogram:s:||RSX_Notepad
+          remoteapplicationname:s:Notepad
+          authentication level:i:0
+          prompt for credentials:i:0
+          promptcredentialonce:i:0
+          redirectclipboard:i:0
+          redirectprinters:i:0
+          drivestoredirect:s:
+          "@ -replace '(?m)^\s+', '' | Out-File "$env:RUNNER_TEMP\ref.rdp" -Encoding ascii
+          # diagnostický TLS proxy medzi mstsc a serverom (bez NLA), zaznamená schopnosti, ktoré mstsc posiela
+          $rdpTcp = 'HKLM:\SYSTEM\CurrentControlSet\Control\Terminal Server\WinStations\RDP-Tcp'
+          Set-ItemProperty $rdpTcp -Name UserAuthentication -Value 0 -Type DWord
+          $ossl = 'C:\Program Files\Git\usr\bin\openssl.exe'
+          & $ossl req -x509 -newkey rsa:2048 -nodes -keyout "$env:RUNNER_TEMP\mk.pem" -out "$env:RUNNER_TEMP\mc.pem" -subj '/CN=127.0.0.1' -days 1 -addext 'extendedKeyUsage=serverAuth' -addext 'keyUsage=digitalSignature,keyEncipherment' -addext 'subjectAltName=IP:127.0.0.1' 2>&1 | Out-Null
+          $mitm = Start-Process python -ArgumentList @("tests\tools\rdp_mitm.py", '3390', '127.0.0.1', '3389', "$env:RUNNER_TEMP\mc.pem", "$env:RUNNER_TEMP\mk.pem", '75') -PassThru `
+            -RedirectStandardOutput "$env:RUNNER_TEMP\mitm.log" -RedirectStandardError "$env:RUNNER_TEMP\mitm-err.log"
+          Start-Sleep 2
+          (Get-Content "$env:RUNNER_TEMP\ref.rdp") -replace 'full address:s:127.0.0.1', "full address:s:127.0.0.1:3390`r`nenablecredsspsupport:i:0`r`nnegotiate security layer:i:1`r`nuse redirection server name:i:0" | Out-File "$env:RUNNER_TEMP\ref.rdp" -Encoding ascii
+          cmdkey /generic:TERMSRV/127.0.0.1:3390 /user:"$env:COMPUTERNAME\$env:TEST_USER" /pass:"$env:TEST_PASS" | Out-Null
+          $p = Start-Process mstsc -ArgumentList "`"$env:RUNNER_TEMP\ref.rdp`"" -PassThru
+          Add-Type -AssemblyName UIAutomationClient, UIAutomationTypes, System.Windows.Forms, System.Drawing
+          Add-Type -Namespace W -Name U -MemberDefinition @'
+          public delegate bool EnumProc(System.IntPtr h, System.IntPtr l);
+          [System.Runtime.InteropServices.DllImport("user32.dll")] public static extern bool EnumWindows(EnumProc cb, System.IntPtr l);
+          [System.Runtime.InteropServices.DllImport("user32.dll")] public static extern uint GetWindowThreadProcessId(System.IntPtr h, out uint pid);
+          [System.Runtime.InteropServices.DllImport("user32.dll", CharSet=System.Runtime.InteropServices.CharSet.Unicode)] public static extern int GetWindowText(System.IntPtr h, System.Text.StringBuilder s, int n);
+          [System.Runtime.InteropServices.DllImport("user32.dll", CharSet=System.Runtime.InteropServices.CharSet.Unicode)] public static extern int GetClassName(System.IntPtr h, System.Text.StringBuilder s, int n);
+          [System.Runtime.InteropServices.DllImport("user32.dll")] public static extern bool IsWindowVisible(System.IntPtr h);
+          [System.Runtime.InteropServices.DllImport("user32.dll")] public static extern bool EnumChildWindows(System.IntPtr p, EnumProc cb, System.IntPtr l);
+          [System.Runtime.InteropServices.DllImport("user32.dll")] public static extern System.IntPtr SendMessage(System.IntPtr h, uint m, System.IntPtr w, System.IntPtr l);
+          [System.Runtime.InteropServices.DllImport("user32.dll")] public static extern bool SetForegroundWindow(System.IntPtr h);
+          '@
+          function Click-Dialogs {
+            $ids = @(Get-Process mstsc -ErrorAction SilentlyContinue | ForEach-Object Id)
+            [W.U]::EnumWindows({ param($h, $l)
+              $pid2 = 0; [void][W.U]::GetWindowThreadProcessId($h, [ref]$pid2)
+              $c = New-Object Text.StringBuilder 64; [void][W.U]::GetClassName($h, $c, 64)
+              if ($ids -contains $pid2 -and [W.U]::IsWindowVisible($h) -and $c.ToString() -eq '#32770') {
+                [W.U]::EnumChildWindows($h, { param($ch, $l2)
+                  $t = New-Object Text.StringBuilder 128; [void][W.U]::GetWindowText($ch, $t, 128)
+                  $name = $t.ToString() -replace '&', ''
+                  if ($name -match '^(Connect|OK|Yes)$') {
+                    Write-Host "dialóg: klikám '$name'"
+                    [void][W.U]::SetForegroundWindow($h)
+                    [void][W.U]::SendMessage($ch, 0x00F5, [IntPtr]::Zero, [IntPtr]::Zero)
+                  }
+                  $true }, [IntPtr]::Zero) | Out-Null
+              }
+              $true }, [IntPtr]::Zero) | Out-Null
+          }
+          function Show-Windows {
+            $ids = @(Get-Process mstsc -ErrorAction SilentlyContinue | ForEach-Object Id)
+            [W.U]::EnumWindows({ param($h, $l)
+              $pid2 = 0; [void][W.U]::GetWindowThreadProcessId($h, [ref]$pid2)
+              if ($ids -contains $pid2) {
+                $t = New-Object Text.StringBuilder 256; $c = New-Object Text.StringBuilder 256
+                [void][W.U]::GetWindowText($h, $t, 256); [void][W.U]::GetClassName($h, $c, 256)
+                Write-Host ("  okno pid={0} visible={1} class={2} title={3}" -f $pid2, [W.U]::IsWindowVisible($h), $c, $t)
+              }
+              $true }, [IntPtr]::Zero) | Out-Null
+          }
+          # potvrdiť prípadné dialógy (neznámy vydavateľ, certifikát)
+          for ($i = 0; $i -lt 30; $i++) {
+            Start-Sleep 2
+            Click-Dialogs
+            $root = [Windows.Automation.AutomationElement]::RootElement
+            $cond = New-Object Windows.Automation.PropertyCondition([Windows.Automation.AutomationElement]::ControlTypeProperty, [Windows.Automation.ControlType]::Button)
+            foreach ($w in $root.FindAll([Windows.Automation.TreeScope]::Children, [Windows.Automation.Condition]::TrueCondition)) {
+              if ($w.Current.ProcessId -notin @(Get-Process mstsc -ErrorAction SilentlyContinue | ForEach-Object Id)) { continue }
+              $cb = New-Object Windows.Automation.PropertyCondition([Windows.Automation.AutomationElement]::ControlTypeProperty, [Windows.Automation.ControlType]::CheckBox)
+              foreach ($c in $w.FindAll([Windows.Automation.TreeScope]::Descendants, $cb)) {
+                try { $tp = $c.GetCurrentPattern([Windows.Automation.TogglePattern]::Pattern); if ($tp.Current.ToggleState -ne 'On') { Write-Host "zaškrtávam '$($c.Current.Name)'"; $tp.Toggle() } } catch { }
+              }
+              foreach ($b in $w.FindAll([Windows.Automation.TreeScope]::Descendants, $cond)) {
+                if ($b.Current.Name -match '^(Connect|Yes|OK)$') {
+                  Write-Host "dialóg '$($w.Current.Name)': klikám '$($b.Current.Name)'"
+                  try { $b.GetCurrentPattern([Windows.Automation.InvokePattern]::Pattern).Invoke() } catch { }
+                }
+              }
+            }
+            if ($i % 5 -eq 4) { Write-Host "--- po $((($i + 1) * 2)) s:"; Show-Windows }
+          }
+          $bmp = New-Object Drawing.Bitmap 1280, 800
+          [Drawing.Graphics]::FromImage($bmp).CopyFromScreen(0, 0, 0, 0, $bmp.Size)
+          $ms = New-Object IO.MemoryStream; $bmp.Save($ms, [Drawing.Imaging.ImageFormat]::Jpeg)
+          Write-Host "===IMG mstsc-plocha $([Convert]::ToBase64String($ms.ToArray())) IMG==="
+          Stop-Process -Name mstsc -Force -ErrorAction SilentlyContinue
+          cmdkey /delete:TERMSRV/127.0.0.1 | Out-Null
+          cmdkey /delete:TERMSRV/127.0.0.1:3390 | Out-Null
+          Start-Sleep 3
+          Write-Host '===== MITM (mstsc -> server) ====='
+          Get-Content "$env:RUNNER_TEMP\mitm.log", "$env:RUNNER_TEMP\mitm-err.log" -ErrorAction SilentlyContinue | Select-Object -First 120
+          Write-Host '===== náš klient: confirm active ====='
+          Select-String -Path "$env:RUNNER_TEMP\rsxdata\logs\freerdp.log" -Pattern 'confirm active caps hex|demand active|confirm active:' -ErrorAction SilentlyContinue | Select-Object -First 20 | ForEach-Object { $_.Line }
+
+      - name: Zozbierať logy
+        if: always()
+        shell: pwsh
+        run: |
+          New-Item -ItemType Directory -Force e2e-out | Out-Null
+          Copy-Item "$env:RUNNER_TEMP\rsxdata\logs\*" e2e-out\ -ErrorAction SilentlyContinue
+          Copy-Item "$env:RUNNER_TEMP\portal-*.log" e2e-out\ -ErrorAction SilentlyContinue
+          Get-WinEvent -LogName 'Microsoft-Windows-TerminalServices-LocalSessionManager/Operational' -MaxEvents 40 -ErrorAction SilentlyContinue |
+            Format-List TimeCreated, Id, Message | Out-File e2e-out\lsm-events.txt
+          qwinsta | Out-File e2e-out\qwinsta.txt
+          # Artefakty nie sú vždy dostupné, preto dôležité časti aj priamo do výpisu jobu.
+          Write-Host '===== portal stdout/stderr ====='
+          Get-Content "$env:RUNNER_TEMP\portal-std*.log" -Tail 60 -ErrorAction SilentlyContinue
+          Write-Host '===== portal log ====='
+          Get-Content "$env:RUNNER_TEMP\rsxdata\logs\portal-*.log" -Tail 80 -ErrorAction SilentlyContinue
+          Write-Host '===== freerdp (výber) ====='
+          Select-String -Path "$env:RUNNER_TEMP\rsxdata\logs\freerdp.log" -Pattern 'com.rsx.rdp|ERROR|WARN|core.window|[Ww]indow|[Oo]rder|wndSupport|RemoteWnd|railSupport|MapSurface|CreateSurface|ERRINFO|fastpath|capabilit' -ErrorAction SilentlyContinue |
+            Where-Object { $_.Line -notmatch 'input_skip|cliprdr|rdpdr|nla|nego|drdynvc|rdpgfx_recv_pdu|rdpgfx_dump|logSurfaceCommand' } | Select-Object -Last 400 | ForEach-Object { $_.Line }
+          Write-Host '===== freerdp: počty riadkov podľa loggera ====='
+          Select-String -Path "$env:RUNNER_TEMP\rsxdata\logs\freerdp.log" -Pattern '\]\[(com\.[a-z.]+)\]' -ErrorAction SilentlyContinue |
+            ForEach-Object { $_.Matches[0].Groups[1].Value } | Group-Object | Sort-Object Count -Descending | Format-Table Count, Name -AutoSize | Out-String -Width 200
+          Write-Host '===== freerdp: core.update / orders / fastpath ====='
+          Select-String -Path "$env:RUNNER_TEMP\rsxdata\logs\freerdp.log" -Pattern 'core\.update|core\.orders|core\.fastpath|core\.window|capabilities' -ErrorAction SilentlyContinue |
+            Select-Object -First 150 | ForEach-Object { $_.Line }
+          Write-Host '===== framebuffer (posledný snímok každého režimu) ====='
+          foreach ($d in 'fb-default') {
+            $f = Get-ChildItem "e2e-out\$d\*.png" -ErrorAction SilentlyContinue | Sort-Object Name | Select-Object -Last 1
+            if ($f) { Write-Host "===IMG $d-$($f.BaseName) $([Convert]::ToBase64String([IO.File]::ReadAllBytes($f.FullName))) IMG===" }
+          }
+          Write-Host '===== LSM ====='
+          Get-Content e2e-out\lsm-events.txt -TotalCount 80 -ErrorAction SilentlyContinue
+
+      - uses: actions/upload-artifact@v7
+        if: always()
+        with:
+          name: e2e-remoteapp
+          path: e2e-out
+          retention-days: 7
