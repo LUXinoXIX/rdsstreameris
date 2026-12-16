@@ -104,6 +104,9 @@ typedef struct
 	/* Podporované kreslené príkazy klienta pred vyjednaním (pozri rsx_write_pdu). */
 	BYTE order_support_default[32];
 	BOOL order_patch;
+	/* Presmerovanie čipovej karty: vlastná kópia rsxscard.dll pre toto spojenie (pozri rsx_scard_setup). */
+	HMODULE scard_module;
+	WCHAR scard_path[MAX_PATH];
 } rsxContext;
 
 #define RSX_RAIL_MAX_RETRIES 6
@@ -1443,6 +1446,136 @@ static int rsx_logon_error_info(freerdp* instance, UINT32 data, UINT32 type)
 	return 1;
 }
 
+/* ---------- Presmerovanie čipovej karty ----------
+ * FreeRDP smartcard kanál volá WinSCard cez knižnicu z FreeRDP_WinSCardModule. Každé spojenie dostane vlastnú
+ * kópiu rsxscard.dll (iná cesta = samostatný modul s vlastnými premennými), ktorú naviažeme na toto spojenie.
+ * Volania potom idú cez on_scard do portálu a ďalej k agentovi na klientskom PC. */
+typedef void(RSX_CALL* rsx_scard_bind_fn)(void* fn, void* user);
+
+static int32_t RSX_CALL rsx_scard_transport(void* user, const uint8_t* req, uint32_t req_len, uint8_t* resp,
+                                           uint32_t resp_cap, uint32_t* resp_len, uint32_t timeout_ms)
+{
+	rsxContext* ctx = (rsxContext*)user;
+	if (!ctx || !ctx->cb.on_scard)
+		return -1;
+	return ctx->cb.on_scard(ctx->user, req, req_len, resp, resp_cap, resp_len, timeout_ms);
+}
+
+#ifdef _WIN32
+static BOOL rsx_scard_dir(WCHAR* dir, size_t n, WCHAR* src, size_t srcn)
+{
+	HMODULE self = NULL;
+	if (!GetModuleHandleExW(GET_MODULE_HANDLE_EX_FLAG_FROM_ADDRESS | GET_MODULE_HANDLE_EX_FLAG_UNCHANGED_REFCOUNT,
+	                        (LPCWSTR)(void*)&rsx_scard_transport, &self))
+		return FALSE;
+	WCHAR path[MAX_PATH] = { 0 };
+	DWORD len = GetModuleFileNameW(self, path, MAX_PATH);
+	if (len == 0 || len >= MAX_PATH)
+		return FALSE;
+	WCHAR* slash = wcsrchr(path, L'\\');
+	if (!slash)
+		return FALSE;
+	slash[1] = 0;
+	if (_snwprintf_s(src, srcn, _TRUNCATE, L"%lsrsxscard.dll", path) < 0)
+		return FALSE;
+	if (GetFileAttributesW(src) == INVALID_FILE_ATTRIBUTES)
+		return FALSE;
+	/* kópie najprv vedľa knižnice (Program Files – povolené aj pri AppLockeri), inak v TEMP */
+	_snwprintf_s(dir, n, _TRUNCATE, L"%lsscard", path);
+	if (CreateDirectoryW(dir, NULL) || GetLastError() == ERROR_ALREADY_EXISTS)
+		return TRUE;
+	WCHAR tmp[MAX_PATH] = { 0 };
+	if (!GetTempPathW(MAX_PATH, tmp))
+		return FALSE;
+	_snwprintf_s(dir, n, _TRUNCATE, L"%lsRsxPortal-scard", tmp);
+	return CreateDirectoryW(dir, NULL) || GetLastError() == ERROR_ALREADY_EXISTS;
+}
+
+/* zmaže staré kópie (tie, ktoré ešte niekto používa, sa zmazať nedajú – nevadí) */
+static void rsx_scard_sweep(const WCHAR* dir)
+{
+	WCHAR pattern[MAX_PATH];
+	_snwprintf_s(pattern, MAX_PATH, _TRUNCATE, L"%ls\\rsxscard-*.dll", dir);
+	WIN32_FIND_DATAW fd;
+	HANDLE f = FindFirstFileW(pattern, &fd);
+	if (f == INVALID_HANDLE_VALUE)
+		return;
+	do
+	{
+		WCHAR p[MAX_PATH];
+		_snwprintf_s(p, MAX_PATH, _TRUNCATE, L"%ls\\%ls", dir, fd.cFileName);
+		DeleteFileW(p);
+	} while (FindNextFileW(f, &fd));
+	FindClose(f);
+}
+
+static BOOL rsx_scard_setup(rsxContext* ctx, rdpSettings* s)
+{
+	static volatile LONG counter = 0;
+	WCHAR dir[MAX_PATH] = { 0 }, src[MAX_PATH] = { 0 };
+	if (!rsx_scard_dir(dir, MAX_PATH, src, MAX_PATH))
+	{
+		WLog_ERR(RSX_TAG, "Smartcard: rsxscard.dll sa nenašla vedľa rsxrdp.dll");
+		return FALSE;
+	}
+	rsx_scard_sweep(dir);
+	_snwprintf_s(ctx->scard_path, MAX_PATH, _TRUNCATE, L"%ls\\rsxscard-%lu-%ld.dll", dir, GetCurrentProcessId(),
+	             InterlockedIncrement(&counter));
+	if (!CopyFileW(src, ctx->scard_path, FALSE))
+	{
+		WLog_ERR(RSX_TAG, "Smartcard: kópia rsxscard.dll zlyhala (%lu)", GetLastError());
+		ctx->scard_path[0] = 0;
+		return FALSE;
+	}
+	ctx->scard_module = LoadLibraryW(ctx->scard_path);
+	rsx_scard_bind_fn bind =
+	    ctx->scard_module ? (rsx_scard_bind_fn)(void*)GetProcAddress(ctx->scard_module, "rsxscard_bind") : NULL;
+	if (!bind)
+	{
+		WLog_ERR(RSX_TAG, "Smartcard: rsxscard.dll sa nedá načítať (%lu)", GetLastError());
+		return FALSE;
+	}
+	bind((void*)rsx_scard_transport, ctx);
+
+	char utf8[MAX_PATH * 3] = { 0 };
+	if (!WideCharToMultiByte(CP_UTF8, 0, ctx->scard_path, -1, utf8, sizeof(utf8), NULL, NULL))
+		return FALSE;
+	if (!freerdp_settings_set_string(s, FreeRDP_WinSCardModule, utf8))
+		return FALSE;
+	const char* params[] = { "smartcard" };
+	if (!freerdp_client_add_device_channel(s, 1, params))
+		return FALSE;
+	WLog_INFO(RSX_TAG, "Smartcard: presmerovanie zapnuté (%s)", utf8);
+	return TRUE;
+}
+
+static void rsx_scard_cleanup(rsxContext* ctx)
+{
+	if (ctx->scard_module)
+	{
+		rsx_scard_bind_fn bind = (rsx_scard_bind_fn)(void*)GetProcAddress(ctx->scard_module, "rsxscard_bind");
+		if (bind)
+			bind(NULL, NULL);
+		FreeLibrary(ctx->scard_module);
+		ctx->scard_module = NULL;
+	}
+	if (ctx->scard_path[0])
+	{
+		DeleteFileW(ctx->scard_path); /* ak ju FreeRDP ešte drží, zmaže sa pri ďalšom spojení */
+		ctx->scard_path[0] = 0;
+	}
+}
+#else
+static BOOL rsx_scard_setup(rsxContext* ctx, rdpSettings* s)
+{
+	WINPR_UNUSED(ctx);
+	WINPR_UNUSED(s);
+	WLog_WARN(RSX_TAG, "Smartcard: presmerovanie cez agenta je podporované len na Windows");
+	return FALSE;
+}
+static void rsx_scard_cleanup(rsxContext* ctx) { WINPR_UNUSED(ctx); }
+#endif
+
 static BOOL rsx_client_new(freerdp* instance, rdpContext* context)
 {
 	rsxContext* ctx = ctx_of(context);
@@ -1473,6 +1606,7 @@ static void rsx_client_free(freerdp* instance, rdpContext* context)
 	DeleteCriticalSection(&ctx->clip_lock);
 	DeleteCriticalSection(&ctx->win_lock);
 	free(ctx->local_clip);
+	rsx_scard_cleanup(ctx);
 }
 
 RSX_API void* RSX_CALL rsx_create(const rsx_callbacks* cb, void* user)
@@ -1579,6 +1713,13 @@ RSX_API int32_t RSX_CALL rsx_run(void* h, const rsx_params* p)
 		/* RedirectDrives NEzapíname: FreeRDP by pridal aj „*“ = všetky disky servera (C:, D:, ...). */
 		freerdp_settings_set_bool(s, FreeRDP_RedirectDrives, FALSE);
 		freerdp_client_add_device_channel(s, 3, params);
+	}
+
+	if (p->smartcard && ctx->cb.on_scard)
+	{
+		/* bez kópie rsxscard.dll sa kanál nepridá – FreeRDP by inak použil čítačky na serveri portálu */
+		if (!rsx_scard_setup(ctx, s))
+			rsx_scard_cleanup(ctx);
 	}
 
 	{

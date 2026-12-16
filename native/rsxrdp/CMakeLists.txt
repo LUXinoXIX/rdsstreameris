@@ -13,3 +13,14 @@ if(MSVC)
   target_compile_options(rsxrdp PRIVATE /utf-8)
 endif()
 install(TARGETS rsxrdp RUNTIME DESTINATION bin LIBRARY DESTINATION lib)
+
+# Náhradná WinSCard knižnica pre presmerovanie čipovej karty cez agenta (FreeRDP_WinSCardModule).
+# Nezávisí od FreeRDP; volá len kernel32. Len Windows.
+if(WIN32)
+  add_library(rsxscard SHARED rsxscard.c)
+  set_target_properties(rsxscard PROPERTIES C_STANDARD 11)
+  if(MSVC)
+    target_compile_options(rsxscard PRIVATE /utf-8)
+  endif()
+  install(TARGETS rsxscard RUNTIME DESTINATION bin)
+endif()

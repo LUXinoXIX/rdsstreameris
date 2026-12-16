@@ -57,6 +57,10 @@ Source: "scripts\find-cert.ps1"; Flags: dontcopy
 [Dirs]
 Name: "{commonappdata}\RsxPortal"; Flags: uninsneveruninstall
 
+; dočasné kópie rsxscard.dll (presmerovanie čipovej karty), jedna na RDP spojenie
+[UninstallDelete]
+Type: filesandordirs; Name: "{app}\portal\scard"
+
 [Run]
 Filename: "https://{code:GetHostName}:{code:GetPort}/admin"; Description: "Otvoriť administráciu portálu"; Flags: postinstall shellexec nowait skipifsilent unchecked
 

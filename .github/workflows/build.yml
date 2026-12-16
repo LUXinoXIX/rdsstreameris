@@ -91,6 +91,7 @@ jobs:
             -p:PublishSingleFile=true -p:IncludeNativeLibrariesForSelfExtract=true -p:EnableCompressionInSingleFile=true -o out/agent
           # Natívne jadro: rsxrdp.dll + FreeRDP/WinPR/OpenSSL/zlib DLL + VC++ runtime (app-local, bez inštalácie redistu)
           Copy-Item native/build/Release/rsxrdp.dll out/portal/
+          Copy-Item native/build/Release/rsxscard.dll out/portal/
           Copy-Item "$env:VCPKG_INSTALLATION_ROOT\installed\x64-windows-rsx\bin\*.dll" out/portal/
           # OpenSSL legacy provider (RC4/MD4) – bez neho zlyhá RDS licencovanie a NTLM
           $legacy = Get-ChildItem "$env:VCPKG_INSTALLATION_ROOT\installed\x64-windows-rsx" -Recurse -Filter legacy.dll -ErrorAction SilentlyContinue |

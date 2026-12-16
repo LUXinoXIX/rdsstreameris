@@ -17,6 +17,8 @@ internal static unsafe partial class RsxRdpNative
         public delegate* unmanaged[Cdecl]<IntPtr, int, uint, IntPtr, void> OnState;
         public delegate* unmanaged[Cdecl]<IntPtr, int, uint, uint, uint, uint, int, int, int, int, int, IntPtr, void> OnWindow;
         public delegate* unmanaged[Cdecl]<IntPtr, int, int, int, int, int, int, void> OnCopy;
+        /// <summary>Volanie čipovej karty: (user, req, reqLen, resp, respCap, respLen*, timeoutMs) → 0 = odpoveď v resp.</summary>
+        public delegate* unmanaged[Cdecl]<IntPtr, byte*, uint, byte*, uint, uint*, uint, int> OnScard;
     }
 
     [StructLayout(LayoutKind.Sequential)]
@@ -38,6 +40,8 @@ internal static unsafe partial class RsxRdpNative
         public IntPtr DriveName;
         public IntPtr DrivePath;
         public int Audio;
+        /// <summary>1 = presmerovať čítačku kariet cez OnScard (rsxscard.dll).</summary>
+        public int SmartCard;
     }
 
     [LibraryImport(Lib, EntryPoint = "rsx_create")]
