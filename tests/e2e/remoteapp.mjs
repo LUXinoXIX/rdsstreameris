@@ -329,6 +329,8 @@ try {
   await shot(page, '24-notepad-znova');
   const st24 = await statsNow();
   note(`Poznámkový blok znova: ${await state()}, plátno ${st24} => ${parseFloat(st24) > 15 ? 'OK – okno je nakreslené' : 'CHYBA – okno je prázdne'}`);
+  // presmerovanie čítačky kariet (zapnuté v konfigurácii CI, agent nebeží): server sa pýta, aplikácia beží ďalej
+  note(`čítačka kariet: ${await page.evaluate(() => window.__rsxScard ?? 0)} volaní zo servera cez prehliadač`);
   const maxed = await barButton('Obnoviť veľkosť').count();
   note(`spustenie maximalizovane: ${maxed ? 'OK – okno je maximalizované' : 'CHYBA – okno nie je maximalizované'}, okná ${await page.getAttribute('.session-bar', 'data-geom').catch(() => '?')}`);
 

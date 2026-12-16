@@ -4,6 +4,7 @@ import Guacamole from 'guacamole-common-js';
 import { api, type PrintMode } from '../lib/api';
 import { useBranding } from '../lib/branding';
 import { downloadBlob, printViaAgent } from '../lib/printAgent';
+import { SmartCardAgent, base64ToBytes, bytesToBase64 } from '../lib/smartCardAgent';
 import { AppIcon } from './Home';
 
 interface AppInfo {
@@ -90,6 +91,11 @@ export default function AppSession() {
   const [wins, setWins] = useState<RemoteWindow[]>([]);
   const winsRef = useRef<RemoteWindow[]>([]);
   const tunnelRef = useRef<any>(null);
+  // čítačka kariet cez lokálneho agenta (port je spoločný s tlačovým agentom)
+  const scardAgent = useRef<SmartCardAgent | null>(null);
+  const agentPort = useRef(47631);
+  useEffect(() => { if (config) agentPort.current = config.printAgentPort; }, [config]);
+  useEffect(() => () => { scardAgent.current?.close(); scardAgent.current = null; }, []);
   const seenMainWindow = useRef(false);
   const endTimer = useRef<number | undefined>(undefined);
   // 'starting' = pripojené, ale okno aplikácie ešte nie je (Windows sa prihlasuje); 'shown' = okno je; 'slow' = vypršal limit
@@ -203,6 +209,21 @@ export default function AppSession() {
     const guacInstruction = tunnel.oninstruction;
     tunnel.oninstruction = (opcode: string, args: string[]) => {
       if (opcode === 'rsx-logout') { if (clientRef.current === client) loggedOut(); return; }
+      if (opcode === 'rsx-scard') {
+        // volanie čipovej karty zo servera → lokálny agent → odpoveď späť (prázdna = agent nie je dostupný)
+        const id = args[0] ?? '';
+        let request: Uint8Array;
+        try { request = base64ToBytes(args[1] ?? ''); } catch { tunnel.sendMessage('rsx-scard', id, ''); return; }
+        const w = window as unknown as { __rsxScard?: number };
+        w.__rsxScard = (w.__rsxScard ?? 0) + 1; // počet volaní (test)
+        if (!scardAgent.current) scardAgent.current = new SmartCardAgent(agentPort.current);
+        void scardAgent.current.call(request).then((response) => {
+          request.fill(0);
+          tunnel.sendMessage('rsx-scard', id, response ? bytesToBase64(response) : '');
+          response?.fill(0);
+        });
+        return;
+      }
       if (opcode === 'sync') (window as unknown as { __rsxSyncs?: number }).__rsxSyncs = ((window as unknown as { __rsxSyncs?: number }).__rsxSyncs ?? 0) + 1; // počet snímok (meranie v teste)
       if (opcode !== 'rsx-windows') { guacInstruction?.(opcode, args); return; }
       if (clientRef.current !== client) return;

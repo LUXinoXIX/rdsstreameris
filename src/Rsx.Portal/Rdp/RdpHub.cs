@@ -92,7 +92,20 @@ public sealed class SharedRdp
         Session = session;
         _log = log;
         _onFinished = onFinished;
+        // Volania čipovej karty idú do karty prehliadača, ktorá má fokus (tá má spojenie s agentom).
+        session.SmartCardHandler = (request, timeout) => SmartCard.Call(request, timeout, r =>
+        {
+            lock (_gate)
+            {
+                var v = Primary;
+                v?.Post(r);
+                return v;
+            }
+        });
     }
+
+    /// <summary>Presmerovanie čipovej karty (prototyp): požiadavky z RDP jadra čakajúce na agenta.</summary>
+    public SmartCardRelay SmartCard { get; } = new();
 
     internal RdpViewer AddViewer(AppDefinition app, bool launch)
     {
@@ -133,6 +146,7 @@ public sealed class SharedRdp
         {
             _viewers.Remove(v);
             if (Primary == v) Primary = _viewers.LastOrDefault();
+            SmartCard.FailFor(v);
             return _viewers.Count == 0;
         }
     }
@@ -190,6 +204,9 @@ public sealed class SharedRdp
         finally
         {
             Finished = true;
+            SmartCard.FailAll();
+            if (SmartCard.Calls > 0)
+                _log.LogInformation("Čítačka kariet v spojení {Key}: {Calls} volaní, {Failures} bez odpovede agenta", Key, SmartCard.Calls, SmartCard.Failures);
             lock (_gate) foreach (var v in _viewers) v.Complete();
             _onFinished(this);
         }

@@ -50,7 +50,7 @@ public sealed partial class NativeTunnelHandler(TunnelRegistry registry, DataPat
             sys.RdpHost, sys.RdpPort, user.RdpUsername, user.RdpDomain ?? sys.RdpDomain, password,
             Math.Clamp(req.Width, 200, 8192) & ~1, Math.Clamp(req.Height, 200, 8192),
             "||" + app.Alias, app.Arguments, app.WorkingDirectory, sys.RdpSecurity, sys.RdpIgnoreCertificate,
-            "RSX-Portal", app.Drive ? sys.DriveName : null, app.Drive ? drivePath : null);
+            "RSX-Portal", app.Drive ? sys.DriveName : null, app.Drive ? drivePath : null, sys.SmartCardAgent);
     }
 
     /// <param name="shareKey">Karty s rovnakým kľúčom (to isté prihlásenie do portálu) zdieľajú jedno RDP spojenie.</param>
@@ -285,6 +285,16 @@ public sealed partial class NativeTunnelHandler(TunnelRegistry registry, DataPat
                                 // stav Caps/Num/Scroll Lock z prehliadača (tlačidlá Caps Lock a Num Lock sa samy neposielajú)
                                 if (a.Count >= 1 && uint.TryParse(a[0], out var lockFlags)) session.SyncLocks(lockFlags);
                                 break;
+                            case "rsx-scard":
+                                // odpoveď agenta čítačky kariet; prázdne = agent nie je dostupný
+                                if (a.Count >= 1 && int.TryParse(a[0], out var scardId))
+                                {
+                                    byte[]? data = null;
+                                    if (a.Count >= 2 && a[1].Length > 0)
+                                        try { data = Convert.FromBase64String(a[1]); } catch (FormatException) { }
+                                    viewer.Shared.SmartCard.Complete(scardId, data);
+                                }
+                                break;
                             case "rsx-focus":
                                 // karta dostala fokus: sťahovanie a tlač pôjdu do nej
                                 viewer.Shared.SetPrimary(viewer);
@@ -320,6 +330,9 @@ public sealed partial class NativeTunnelHandler(TunnelRegistry registry, DataPat
                                 }
                             case RdpPointer p:
                                 await SendCursor(p);
+                                break;
+                            case RdpScardRequest sr:
+                                await SendI("rsx-scard", sr.Id.ToString(), Convert.ToBase64String(sr.Request));
                                 break;
                             case RdpState st when st.State == 1:
                                 everConnected = true;

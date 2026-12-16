@@ -233,7 +233,7 @@ jobs:
               AdminGroups = @('RSX-Admins')
               RdpLogLevel = 'TRACE'
               DemoUsers = @(@{ Username = $env:TEST_USER; Password = $env:TEST_PASS; Groups = @('RSX-Admins') })
-              InitialSystem = @{ RdpHost = '127.0.0.1'; RdpDomain = $env:COMPUTERNAME }
+              InitialSystem = @{ RdpHost = '127.0.0.1'; RdpDomain = $env:COMPUTERNAME; SmartCardAgent = $true }
             }
           }
           $cfg | ConvertTo-Json -Depth 6 | Out-File "$data\config.json" -Encoding utf8

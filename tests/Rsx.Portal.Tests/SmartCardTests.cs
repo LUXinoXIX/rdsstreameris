@@ -299,3 +299,47 @@ public unsafe class SmartCardShimTests
         }
     }
 }
+
+public class SmartCardRelayTests
+{
+    [Fact]
+    public void Answer_from_the_browser_reaches_the_waiting_native_call()
+    {
+        var relay = new Rsx.Portal.Rdp.SmartCardRelay();
+        var target = new object();
+        var answer = relay.Call(new byte[] { 1, 2 }, TimeSpan.FromSeconds(5), r =>
+        {
+            Assert.Equal(new byte[] { 1, 2 }, r.Request);
+            Task.Run(() => relay.Complete(r.Id, new byte[] { 0, 0, 0, 0, 7 }));
+            return target;
+        });
+        Assert.Equal(new byte[] { 0, 0, 0, 0, 7 }, answer);
+        Assert.Equal(1, relay.Calls);
+        Assert.Equal(0, relay.Failures);
+    }
+
+    [Fact]
+    public void No_browser_tab_or_closed_tab_fails_fast()
+    {
+        var relay = new Rsx.Portal.Rdp.SmartCardRelay();
+        Assert.Null(relay.Call(new byte[] { 1 }, TimeSpan.FromSeconds(30), _ => null));
+
+        var tab = new object();
+        var sw = System.Diagnostics.Stopwatch.StartNew();
+        var answer = relay.Call(new byte[] { 1 }, TimeSpan.FromSeconds(30), r =>
+        {
+            Task.Run(async () => { await Task.Delay(50); relay.FailFor(tab); });
+            return tab;
+        });
+        Assert.Null(answer);
+        Assert.True(sw.Elapsed < TimeSpan.FromSeconds(10));
+        Assert.Equal(2, relay.Failures);
+    }
+
+    [Fact]
+    public void Missing_answer_times_out()
+    {
+        var relay = new Rsx.Portal.Rdp.SmartCardRelay();
+        Assert.Null(relay.Call(new byte[] { 1 }, TimeSpan.FromMilliseconds(100), _ => new object()));
+    }
+}

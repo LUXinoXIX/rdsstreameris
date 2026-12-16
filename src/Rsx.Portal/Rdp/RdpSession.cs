@@ -8,7 +8,7 @@ namespace Rsx.Portal.Rdp;
 public sealed record RdpConnectOptions(
     string Host, int Port, string Username, string? Domain, string Password, int Width, int Height,
     string? RemoteApp, string? RemoteAppArgs, string? RemoteAppDir, string Security, bool IgnoreCert,
-    string ClientName, string? DriveName, string? DrivePath);
+    string ClientName, string? DriveName, string? DrivePath, bool SmartCard = false);
 
 public abstract record RdpEvent;
 public sealed record RdpResized(int Width, int Height) : RdpEvent;
@@ -74,6 +74,7 @@ public sealed unsafe class RdpSession : IDisposable
             OnState = &OnState,
             OnWindow = &OnWindow,
             OnCopy = Environment.GetEnvironmentVariable("RSX_NO_SCRBLT_COPY") == null ? &OnCopy : null,
+            OnScard = &OnScard,
         };
         _handle = RsxRdpNative.Create(&cb, GCHandle.ToIntPtr(_self));
         if (_handle == IntPtr.Zero) throw new InvalidOperationException("FreeRDP kontext sa nepodarilo vytvoriť.");
@@ -103,6 +104,7 @@ public sealed unsafe class RdpSession : IDisposable
                 Width = o.Width, Height = o.Height, RemoteApp = S(o.RemoteApp), RemoteAppArgs = S(o.RemoteAppArgs),
                 RemoteAppDir = S(o.RemoteAppDir), Security = S(o.Security), IgnoreCert = o.IgnoreCert ? 1 : 0,
                 ClientName = S(o.ClientName), DriveName = S(o.DriveName), DrivePath = S(o.DrivePath),
+                SmartCard = o.SmartCard ? 1 : 0,
             };
             RsxRdpNative.Run(_handle, &p);
         }
@@ -307,6 +309,32 @@ public sealed unsafe class RdpSession : IDisposable
 
     // ---------- Callbacky z natívneho vlákna ----------
     private static RdpSession? From(IntPtr user) => GCHandle.FromIntPtr(user).Target as RdpSession;
+
+    /// <summary>Vybaví volanie čipovej karty zo servera (požiadavka, časový limit) → odpoveď alebo null pri chybe prenosu.</summary>
+    public Func<byte[], TimeSpan, byte[]?>? SmartCardHandler { get; set; }
+
+    [UnmanagedCallersOnly(CallConvs = new[] { typeof(CallConvCdecl) })]
+    private static int OnScard(IntPtr user, byte* req, uint reqLen, byte* resp, uint cap, uint* respLen, uint timeoutMs)
+    {
+        try
+        {
+            var handler = From(user)?.SmartCardHandler;
+            if (handler == null || reqLen > 1024 * 1024) return -1;
+            var request = new ReadOnlySpan<byte>(req, (int)reqLen).ToArray();
+            var answer = handler(request, TimeSpan.FromMilliseconds(Math.Min(timeoutMs, 120_000u)));
+            Array.Clear(request);
+            if (answer == null) return -1;
+            if (answer.Length > cap) { Array.Clear(answer); return -2; }
+            answer.CopyTo(new Span<byte>(resp, (int)cap));
+            *respLen = (uint)answer.Length;
+            Array.Clear(answer);
+            return 0;
+        }
+        catch (Exception)
+        {
+            return -1; // výnimka nesmie prejsť do natívneho kódu
+        }
+    }
 
     [UnmanagedCallersOnly(CallConvs = new[] { typeof(CallConvCdecl) })]
     private static void OnPaint(IntPtr user, int x, int y, int w, int h)
