@@ -125,3 +125,24 @@ public class AppAccessTests
     [InlineData(null, false)]
     public void IsSid(string? sid, bool ok) => Assert.Equal(ok, AppAccess.IsSid(sid));
 }
+
+public class SidTests
+{
+    [Theory]
+    [InlineData("S-1-5-21-3623811015-3361044348-30300820-1013")]
+    [InlineData("S-1-5-32-544")]
+    [InlineData("S-1-1-0")]
+    public void RoundTrip(string sid) => Assert.Equal(sid, Rsx.Portal.Auth.Sid.ToText(Rsx.Portal.Auth.Sid.ToBytes(sid)));
+
+    [Fact]
+    public void KnownBinary()
+    {
+        // S-1-5-32-544 (Administrators)
+        var b = new byte[] { 1, 2, 0, 0, 0, 0, 0, 5, 32, 0, 0, 0, 0x20, 0x02, 0, 0 };
+        Assert.Equal("S-1-5-32-544", Rsx.Portal.Auth.Sid.ToText(b));
+        Assert.Equal(@"\01\02\00\00\00\00\00\05\20\00\00\00\20\02\00\00", Rsx.Portal.Auth.Sid.ToLdapFilter("S-1-5-32-544"));
+    }
+
+    [Fact]
+    public void Truncated_Throws() => Assert.Throws<ArgumentException>(() => Rsx.Portal.Auth.Sid.ToText(new byte[] { 1, 2, 0, 0, 0, 0, 0, 5, 32, 0 }));
+}

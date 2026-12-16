@@ -16,8 +16,8 @@ public static class PortalApi
 {
     public static readonly string[] AssetKinds = { "logo-light", "logo-dark", "favicon" };
 
-    public static bool CanUse(ClaimsPrincipal user, AppDefinition app) =>
-        AppAccess.CanUse(app, user.AccessSubject());
+    public static bool CanUse(ClaimsPrincipal user, CredentialVault vault, AppDefinition app) =>
+        AppAccess.CanUse(app, user.AccessSubject(vault));
 
     public static void MapPortalApi(this WebApplication app)
     {
@@ -121,24 +121,25 @@ public static class PortalApi
             groups = u.PortalGroups(),
         }));
 
-        api.MapGet("/apps", (ClaimsPrincipal u, PortalDb db) =>
+        api.MapGet("/apps", (ClaimsPrincipal u, PortalDb db, CredentialVault vault) =>
         {
             var fav = db.GetFavorites(u.Identity!.Name!);
-            return Results.Ok(db.GetApps().Where(a => CanUse(u, a))
+            var subject = u.AccessSubject(vault);
+            return Results.Ok(db.GetApps().Where(a => AppAccess.CanUse(a, subject))
                 .Select(a => new AppTile(a.Id, a.Name, a.Description, a.Category, a.Icon, fav.Contains(a.Id), a.RequiresSmartCard)));
         });
 
-        api.MapGet("/apps/{id}", (string id, ClaimsPrincipal u, PortalDb db) =>
+        api.MapGet("/apps/{id}", (string id, ClaimsPrincipal u, PortalDb db, CredentialVault vault) =>
         {
             var a = db.GetApp(id);
-            if (a == null || !CanUse(u, a)) return Results.NotFound();
+            if (a == null || !CanUse(u, vault, a)) return Results.NotFound();
             return Results.Ok(new { a.Id, a.Name, a.Icon, a.Printing, a.ClipboardCopy, a.ClipboardPaste, a.Upload, a.Download, a.Drive, a.StartMaximized, native = a.RequiresSmartCard });
         });
 
-        api.MapPost("/apps/{id}/favorite", (string id, ClaimsPrincipal u, PortalDb db, FavoriteRequest req) =>
+        api.MapPost("/apps/{id}/favorite", (string id, ClaimsPrincipal u, PortalDb db, CredentialVault vault, FavoriteRequest req) =>
         {
             var a = db.GetApp(id);
-            if (a == null || !CanUse(u, a)) return Results.NotFound();
+            if (a == null || !CanUse(u, vault, a)) return Results.NotFound();
             db.SetFavorite(u.Identity!.Name!, id, req.Favorite);
             return Results.Ok();
         });
@@ -147,7 +148,7 @@ public static class PortalApi
         api.MapGet("/apps/{id}/rdp", (string id, ClaimsPrincipal u, PortalDb db, CredentialVault vault, RdpFileBuilder rdp, HttpContext http) =>
         {
             var a = db.GetApp(id);
-            if (a == null || !CanUse(u, a)) return Results.NotFound();
+            if (a == null || !CanUse(u, vault, a)) return Results.NotFound();
             var cred = vault.Get(u.FindFirstValue(AuthService.SessionClaim)!);
             if (cred == null) return Results.Unauthorized();
             var sys = db.GetSettings().System;
@@ -181,7 +182,7 @@ public static class PortalApi
 
             var q = http.Request.Query;
             var a = db.GetApp(q["app"].ToString());
-            if (a == null || !CanUse(http.User, a)) { tlog.LogWarning("Spojenie odmietnuté: aplikácia neexistuje alebo na ňu používateľ nemá právo"); http.Response.StatusCode = 404; return; }
+            if (a == null || !CanUse(http.User, vault, a)) { tlog.LogWarning("Spojenie odmietnuté: aplikácia neexistuje alebo na ňu používateľ nemá právo"); http.Response.StatusCode = 404; return; }
             var cred = vault.Get(http.User.FindFirstValue(AuthService.SessionClaim)!);
             if (cred == null) { tlog.LogWarning("Spojenie odmietnuté: heslo pre RDP nie je v pamäti (treba sa prihlásiť znova)"); http.Response.StatusCode = 401; return; }
 
