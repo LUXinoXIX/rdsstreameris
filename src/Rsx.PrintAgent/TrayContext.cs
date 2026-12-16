@@ -11,6 +11,7 @@ internal sealed class TrayContext : ApplicationContext
     private readonly LocalServer _server;
     private readonly ToolStripMenuItem _status;
     private readonly ToolStripMenuItem _printers;
+    private readonly ToolStripMenuItem _card;
     private readonly SynchronizationContext _ui;
 
     public TrayContext(AgentSettings settings)
@@ -24,6 +25,8 @@ internal sealed class TrayContext : ApplicationContext
 
         var menu = new ContextMenuStrip();
         menu.Items.Add(_status);
+        _card = new ToolStripMenuItem(CardText(0)) { Enabled = false };
+        menu.Items.Add(_card);
         menu.Items.Add(new ToolStripSeparator());
         menu.Items.Add(_printers);
         if (!string.IsNullOrEmpty(settings.PortalUrl))
@@ -34,6 +37,7 @@ internal sealed class TrayContext : ApplicationContext
         _icon = new NotifyIcon { Icon = SystemIcons.Application, Text = "Tlačový agent portálu", ContextMenuStrip = menu, Visible = true };
 
         _server = new LocalServer(settings, OnPrint);
+        _server.SmartCardChanged += n => _ui.Post(_ => _card.Text = CardText(n), null);
         try
         {
             _server.Start();
@@ -45,6 +49,12 @@ internal sealed class TrayContext : ApplicationContext
             _icon.ShowBalloonTip(8000, "Tlačový agent", $"Nepodarilo sa otvoriť port {settings.Port}: {ex.Message}", ToolTipIcon.Error);
         }
     }
+
+    private string CardText(int sessions) =>
+        !_settings.SmartCard ? "Čítačka kariet: vypnutá"
+        : _settings.AllowedOrigins.Count == 0 ? "Čítačka kariet: portál nie je nastavený"
+        : sessions > 0 ? "Čítačka kariet: používa ju aplikácia z portálu"
+        : "Čítačka kariet: pripravená";
 
     private void FillPrinters()
     {

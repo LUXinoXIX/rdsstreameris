@@ -103,5 +103,7 @@ public sealed class SystemSettings
     public string? KeyboardLayout { get; set; }
     public string DriveName { get; set; } = "Môj počítač – prenos";
     public int PrintAgentPort { get; set; } = 47631;
+    /// <summary>Prototyp: presmerovať čítačku kariet z klientskeho PC cez lokálneho agenta (aj v prehliadači).</summary>
+    public bool SmartCardAgent { get; set; }
     public string? Timezone { get; set; } = "Europe/Bratislava";
 }

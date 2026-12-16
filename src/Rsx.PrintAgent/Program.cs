@@ -26,6 +26,8 @@ internal sealed class AgentSettings
     public List<string> AllowedOrigins { get; init; } = new();
     public string? PortalUrl { get; init; }
     public string? Printer { get; set; }
+    /// <summary>Sprístupniť čítačku kariet stránke portálu (HKLM SmartCard = 0 vypne).</summary>
+    public bool SmartCard { get; init; } = true;
 
     public static AgentSettings Load()
     {
@@ -40,6 +42,7 @@ internal sealed class AgentSettings
             AllowedOrigins = origins,
             PortalUrl = (portal ?? "").Split(new[] { ',', ';', ' ' }, StringSplitOptions.RemoveEmptyEntries).FirstOrDefault(),
             Printer = cu?.GetValue("Printer") as string ?? lm?.GetValue("Printer") as string,
+            SmartCard = lm?.GetValue("SmartCard") is not int sc || sc != 0,
         };
     }
 

@@ -75,6 +75,35 @@ Agent sa spúšťa pri prihlásení (ikona v lište), počúva len na `127.0.0.1
 Tlačiareň si používateľ vyberie v menu ikony. Chrome/Edge sa pri prvej tlači môžu opýtať na povolenie prístupu
 k zariadeniam v lokálnej sieti – treba povoliť (alebo nastaviť politikou pre adresu portálu).
 
+### Čítačka kariet v prehliadači (prototyp)
+
+Agent vie sprístupniť čítačku čipových kariet z klientskeho PC aplikáciám v prehliadači (bez mstsc). Aplikácia
+na serveri vidí čítačku vo svojej relácii rovnako, ako pri presmerovaní v mstsc.
+
+```
+Aplikácia (RemoteApp) → WinSCard na serveri → RDP kanál SCARD → rsxscard.dll (portál)
+  → WebSocket portálu → prehliadač → ws://127.0.0.1:47631/scard → agent → winscard.dll → čítačka
+```
+
+Zapnutie a test:
+
+1. **Server**: ovládač karty (minidriver výrobcu karty) nainštalovaný na RD Session Host; v politikách RDS nesmie
+   byť zakázané presmerovanie čipových kariet. Overenie v relácii: `certutil -scinfo`.
+2. **Klientske PC**: čítačka pripojená, agent spustený s nastaveným portálom (`/PORTAL=…`). Ovládač čítačky
+   stačí štandardný (CCID). Minidriver karty na klientovi agent nepotrebuje, ale neprekáža.
+3. **Portál**: Administrácia → Systém → *Čítačka kariet v prehliadači cez agenta*. Platí pre nové RDP spojenia.
+4. Otvorte aplikáciu v prehliadači. V menu ikony agenta sa zobrazí *Čítačka kariet: používa ju aplikácia z portálu*.
+
+Bezpečnosť a obmedzenia prototypu:
+
+- Čítačku smie použiť iba stránka nastaveného portálu; bez nastaveného portálu je vypnutá.
+  Úplne sa vypne hodnotou `SmartCard = 0` (DWORD) v `HKLM\SOFTWARE\RSX\PrintAgent`.
+- PIN sa zadáva v okne aplikácie na serveri a ku karte ide ako príkaz karty (APDU) šifrovaným spojením
+  (HTTPS/WSS do portálu, lokálne 127.0.0.1 k agentovi). Portál, prehliadač ani agent obsah nezapisujú do logu.
+- Volania idú cez kartu prehliadača, ktorá má fokus. Po zatvorení všetkých kariet aplikácie server čítačku nevidí.
+- Agent má bežať pred otvorením aplikácie; ak sa spustí neskôr, aplikáciu môže byť potrebné otvoriť znova.
+- Zapnuté pre celé RDP spojenie používateľa (nie po aplikáciách).
+
 ## 6. Aktualizácia a odinštalácia
 
 - **Aktualizácia**: spustite novší inštalátor. Služba sa zastaví, databáza sa zazálohuje do

@@ -31,6 +31,12 @@ typedef void(RSX_CALL* rsx_window_cb)(void* user, int32_t op, uint32_t id, uint3
  * Cieľová oblasť sa už nehlási cez on_paint – stačí ju v prehliadači skopírovať. */
 typedef void(RSX_CALL* rsx_copy_cb)(void* user, int32_t sx, int32_t sy, int32_t w, int32_t h, int32_t dx, int32_t dy);
 
+/* Volanie čipovej karty (WinSCard) zo servera: req = požiadavka protokolu rsxscard, odpoveď zapísať do resp
+ * (najviac resp_cap bajtov) a dĺžku do *resp_len. Volá sa z vlákna FreeRDP a smie blokovať najviac timeout_ms.
+ * Vráti 0 = odpoveď je v resp, inak chyba prenosu (agent nebeží, prehliadač je odpojený). */
+typedef int32_t(RSX_CALL* rsx_scard_cb)(void* user, const uint8_t* req, uint32_t req_len, uint8_t* resp,
+                                        uint32_t resp_cap, uint32_t* resp_len, uint32_t timeout_ms);
+
 typedef struct
 {
 	rsx_paint_cb on_paint;         /* zmenená oblasť framebufferu */
@@ -40,6 +46,7 @@ typedef struct
 	rsx_state_cb on_state;         /* 1 = pripojené, 2 = odpojené (code = dôvod) */
 	rsx_window_cb on_window;       /* zmena okna RemoteApp (môže byť NULL) */
 	rsx_copy_cb on_copy;           /* posun obsahu obrazovky (ScrBlt) – môže byť NULL, potom sa hlási ako zmena */
+	rsx_scard_cb on_scard;         /* presmerovanie čipovej karty (môže byť NULL) */
 } rsx_callbacks;
 
 typedef struct
@@ -60,6 +67,7 @@ typedef struct
 	const char* drive_name;      /* NULL = bez disku */
 	const char* drive_path;
 	int32_t audio;               /* zatiaľ nevyužité */
+	int32_t smartcard;           /* 1 = presmerovať čítačku kariet cez on_scard (len Windows, rsxscard.dll) */
 } rsx_params;
 
 RSX_API void* RSX_CALL rsx_create(const rsx_callbacks* cb, void* user);

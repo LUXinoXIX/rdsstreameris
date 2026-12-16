@@ -24,7 +24,7 @@ export interface PortalSettings {
   system: {
     rdpHost: string; rdpPort: number; rdpSecurity: string; rdpIgnoreCertificate: boolean;
     rdpDomain?: string; gatewayHost?: string; nativeRdpHost?: string; keyboardLayout?: string; driveName: string;
-    printAgentPort: number; timezone?: string;
+    printAgentPort: number; timezone?: string; smartCardAgent?: boolean;
   };
 }
 
@@ -364,6 +364,7 @@ export function SystemAdmin() {
         <label>Časové pásmo<input value={s.timezone ?? ''} onChange={(e) => set({ timezone: e.target.value || undefined })} /></label>
         <label>Názov disku na prenos<input value={s.driveName} onChange={(e) => set({ driveName: e.target.value })} /></label>
         <label>Port tlačového agenta<input type="number" value={s.printAgentPort} onChange={(e) => set({ printAgentPort: Number(e.target.value) })} /></label>
+        <label className="check span2"><input type="checkbox" checked={!!s.smartCardAgent} onChange={(e) => set({ smartCardAgent: e.target.checked })} /> Čítačka kariet v prehliadači cez agenta (prototyp): presmeruje čítačku z klientskeho PC do aplikácií, ak tam beží agent. Platí pre nové spojenia.</label>
       </div>
       <div className="row"><button className="primary" onClick={() => save()}>Uložiť</button></div>
     </div>

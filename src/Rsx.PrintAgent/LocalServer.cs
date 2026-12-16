@@ -1,6 +1,8 @@
 using System.Net;
 using System.Net.Sockets;
+using System.Net.WebSockets;
 using System.Text;
+using Rsx.PrintAgent.SmartCard;
 
 namespace Rsx.PrintAgent;
 
@@ -12,14 +14,16 @@ internal sealed class LocalServer : IDisposable
 {
     private readonly AgentSettings _settings;
     private readonly Func<byte[], string, Task<(bool Ok, string Message)>> _onPrint;
+    private readonly Func<IWinSCard> _smartCard;
     private readonly CancellationTokenSource _cts = new();
     private TcpListener? _listener;
     private const int MaxBody = 50 * 1024 * 1024;
 
-    public LocalServer(AgentSettings settings, Func<byte[], string, Task<(bool, string)>> onPrint)
+    public LocalServer(AgentSettings settings, Func<byte[], string, Task<(bool, string)>> onPrint, Func<IWinSCard>? smartCard = null)
     {
         _settings = settings;
         _onPrint = onPrint;
+        _smartCard = smartCard ?? (() => new WinSCardNative());
     }
 
     public void Start()
@@ -61,11 +65,16 @@ internal sealed class LocalServer : IDisposable
 
                 if (origin != null && !allowed) { await Respond(stream, 403, "{\"error\":\"origin\"}", ""); return; }
                 var route = path.Split('?')[0];
+                if (method == "GET" && route == "/scard")
+                {
+                    await HandleSmartCard(stream, headers, origin);
+                    return;
+                }
                 if (method == "OPTIONS") { await Respond(stream, 204, null, cors.ToString()); return; }
                 if (method == "GET" && route == "/status")
                 {
                     var printer = string.IsNullOrEmpty(_settings.Printer) ? new System.Drawing.Printing.PrinterSettings().PrinterName : _settings.Printer;
-                    await Respond(stream, 200, $"{{\"version\":\"{typeof(LocalServer).Assembly.GetName().Version?.ToString(3)}\",\"printer\":{Json(printer)}}}", cors.ToString());
+                    await Respond(stream, 200, $"{{\"version\":\"{typeof(LocalServer).Assembly.GetName().Version?.ToString(3)}\",\"printer\":{Json(printer)},\"smartcard\":{(SmartCardAllowed(origin) ? "true" : "false")}}}", cors.ToString());
                     return;
                 }
                 if (method == "POST" && route == "/print")
@@ -82,6 +91,83 @@ internal sealed class LocalServer : IDisposable
             catch { /* nekorektná požiadavka */ }
         }
     }
+
+    /// <summary>
+    /// Čítačka kariet: WebSocket ws://127.0.0.1:port/scard. Na rozdiel od tlače je prístup povolený len stránke
+    /// nastaveného portálu (WebSocket nepozná CORS, inak by kartu mohla používať ľubovoľná stránka).
+    /// Správa = u32 id + požiadavka protokolu; odpoveď = u32 id + odpoveď. Požiadavky sa vybavujú súbežne.
+    /// </summary>
+    private async Task HandleSmartCard(NetworkStream stream, Dictionary<string, string> headers, string? origin)
+    {
+        if (!SmartCardAllowed(origin)
+            || !headers.TryGetValue("upgrade", out var upgrade) || !upgrade.Equals("websocket", StringComparison.OrdinalIgnoreCase)
+            || !headers.TryGetValue("sec-websocket-key", out var key) || string.IsNullOrWhiteSpace(key))
+        {
+            await Respond(stream, 403, "{\"error\":\"smartcard\"}", "");
+            return;
+        }
+        var accept = Convert.ToBase64String(System.Security.Cryptography.SHA1.HashData(
+            Encoding.ASCII.GetBytes(key.Trim() + "258EAFA5-E914-47DA-95CA-C5AB0DC85B11")));
+        await stream.WriteAsync(Encoding.ASCII.GetBytes(
+            "HTTP/1.1 101 Switching Protocols\r\nUpgrade: websocket\r\nConnection: Upgrade\r\n" +
+            $"Sec-WebSocket-Accept: {accept}\r\n\r\n"));
+
+        using var ws = WebSocket.CreateFromStream(stream, new WebSocketCreationOptions { IsServer = true, KeepAliveInterval = TimeSpan.FromSeconds(20) });
+        using var bridge = new ScardBridge(_smartCard());
+        var sendLock = new SemaphoreSlim(1, 1);
+        var pending = new List<Task>();
+        Interlocked.Increment(ref _smartCardSessions);
+        SmartCardChanged?.Invoke(_smartCardSessions);
+        try
+        {
+            var buffer = new byte[256 * 1024];
+            while (ws.State == WebSocketState.Open && !_cts.IsCancellationRequested)
+            {
+                int len = 0;
+                ValueWebSocketReceiveResult r;
+                do
+                {
+                    if (len >= buffer.Length) throw new InvalidDataException("správa je príliš veľká");
+                    r = await ws.ReceiveAsync(buffer.AsMemory(len), _cts.Token);
+                    if (r.MessageType == WebSocketMessageType.Close) return;
+                    len += r.Count;
+                } while (!r.EndOfMessage);
+                if (r.MessageType != WebSocketMessageType.Binary || len < 4) continue;
+                var id = buffer.AsSpan(0, 4).ToArray();
+                var request = buffer.AsSpan(4, len - 4).ToArray();
+                Array.Clear(buffer, 0, len);
+                pending.RemoveAll(t => t.IsCompleted);
+                pending.Add(Task.Run(async () =>
+                {
+                    var response = bridge.Handle(request);
+                    Array.Clear(request);
+                    var msg = new byte[4 + response.Length];
+                    id.CopyTo(msg, 0);
+                    response.CopyTo(msg, 4);
+                    await sendLock.WaitAsync();
+                    try { if (ws.State == WebSocketState.Open) await ws.SendAsync(msg, WebSocketMessageType.Binary, true, CancellationToken.None); }
+                    catch { }
+                    finally { sendLock.Release(); Array.Clear(msg); }
+                }));
+            }
+        }
+        catch { /* prehliadač zavrel spojenie */ }
+        finally
+        {
+            bridge.Dispose(); // zruší čakania a uvoľní kontexty, aby skončili aj rozbehnuté požiadavky
+            try { await Task.WhenAll(pending).WaitAsync(TimeSpan.FromSeconds(5)); } catch { }
+            Interlocked.Decrement(ref _smartCardSessions);
+            SmartCardChanged?.Invoke(_smartCardSessions);
+        }
+    }
+
+    private bool SmartCardAllowed(string? origin) =>
+        _settings.SmartCard && origin != null && _settings.AllowedOrigins.Count > 0
+        && _settings.AllowedOrigins.Contains(AgentSettings.NormalizeOrigin(origin) ?? "", StringComparer.OrdinalIgnoreCase);
+
+    private int _smartCardSessions;
+    /// <summary>Počet spojení portálu s čítačkou kariet sa zmenil.</summary>
+    public event Action<int>? SmartCardChanged;
 
     private bool IsAllowed(string? origin)
     {

@@ -81,6 +81,9 @@ jobs:
           npm run build
 
       - name: Testy
+        # RSX_SCARD_DLL: test čítačky kariet volá skutočnú rsxscard.dll (WinSCard → protokol → agent)
+        env:
+          RSX_SCARD_DLL: ${{ github.workspace }}/native/build/Release/rsxscard.dll
         run: dotnet test Rsx.slnx -c Release
 
       - name: Publish portálu a agenta (self-contained win-x64)
@@ -91,6 +94,7 @@ jobs:
             -p:PublishSingleFile=true -p:IncludeNativeLibrariesForSelfExtract=true -p:EnableCompressionInSingleFile=true -o out/agent
           # Natívne jadro: rsxrdp.dll + FreeRDP/WinPR/OpenSSL/zlib DLL + VC++ runtime (app-local, bez inštalácie redistu)
           Copy-Item native/build/Release/rsxrdp.dll out/portal/
+          Copy-Item native/build/Release/rsxscard.dll out/portal/
           Copy-Item "$env:VCPKG_INSTALLATION_ROOT\installed\x64-windows-rsx\bin\*.dll" out/portal/
           # OpenSSL legacy provider (RC4/MD4) – bez neho zlyhá RDS licencovanie a NTLM
           $legacy = Get-ChildItem "$env:VCPKG_INSTALLATION_ROOT\installed\x64-windows-rsx" -Recurse -Filter legacy.dll -ErrorAction SilentlyContinue |
@@ -135,6 +139,12 @@ jobs:
         with:
           name: portal-build
           path: out/portal
+          retention-days: 3
+
+      - uses: actions/upload-artifact@v7
+        with:
+          name: agent-build
+          path: out/agent
           retention-days: 3
 
       - name: Inno Setup 7 (NuGet Tools.InnoSetup)
@@ -189,6 +199,11 @@ jobs:
           name: portal-build
           path: portal
 
+      - uses: actions/download-artifact@v7
+        with:
+          name: agent-build
+          path: agent
+
       - name: Zapnúť RDP a RemoteApp, vytvoriť testovací účet
         shell: pwsh
         run: |
@@ -229,10 +244,17 @@ jobs:
               AdminGroups = @('RSX-Admins')
               RdpLogLevel = 'TRACE'
               DemoUsers = @(@{ Username = $env:TEST_USER; Password = $env:TEST_PASS; Groups = @('RSX-Admins') })
-              InitialSystem = @{ RdpHost = '127.0.0.1'; RdpDomain = $env:COMPUTERNAME }
+              InitialSystem = @{ RdpHost = '127.0.0.1'; RdpDomain = $env:COMPUTERNAME; SmartCardAgent = $true }
             }
           }
           $cfg | ConvertTo-Json -Depth 6 | Out-File "$data\config.json" -Encoding utf8
+          # agent na „klientovi“ (ten istý runner) pre čítačku kariet: prehliadač → agent → winscard (čítačka tu nie je)
+          New-Item 'HKLM:\SOFTWARE\RSX\PrintAgent' -Force | Out-Null
+          Set-ItemProperty 'HKLM:\SOFTWARE\RSX\PrintAgent' -Name PortalUrl -Value 'http://127.0.0.1:5080'
+          Start-Service SCardSvr -ErrorAction SilentlyContinue
+          $agent = Start-Process -FilePath "$pwd\agent\RsxPrintAgent.exe" -PassThru
+          Start-Sleep 3
+          Write-Host "Agent beží: $(-not $agent.HasExited), služba čipových kariet: $((Get-Service SCardSvr -ErrorAction SilentlyContinue).Status)"
           Push-Location tests/e2e
           npm install --no-audit --no-fund 2>&1 | Out-Null
           npx playwright install chromium 2>&1 | Select-Object -Last 2
