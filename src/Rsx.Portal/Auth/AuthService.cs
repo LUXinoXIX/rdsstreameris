@@ -332,4 +332,8 @@ public static class PrincipalExtensions
 {
     public static bool IsPortalAdmin(this ClaimsPrincipal p) => p.HasClaim(AuthService.AdminClaim, "true");
     public static IReadOnlyList<string> PortalGroups(this ClaimsPrincipal p) => p.FindAll(AuthService.GroupClaim).Select(c => c.Value).ToList();
+
+    /// <summary>Kto je prihlásený, pre rozhodovanie o prístupe k aplikáciám.</summary>
+    public static Apps.AccessSubject AccessSubject(this ClaimsPrincipal p) =>
+        new(p.Identity?.Name ?? "", null, null, p.PortalGroups(), Array.Empty<string>(), p.IsPortalAdmin());
 }

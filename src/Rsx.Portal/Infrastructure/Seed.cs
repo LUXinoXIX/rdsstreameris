@@ -34,8 +34,9 @@ public static class Seed
                 Category = "Nástroje",
                 Alias = o.AliasPrefix + "Notepad",
                 ExePath = @"C:\Windows\System32\notepad.exe",
-                AllowedGroups = o.AdminGroups.ToList(),
+                Assignments = o.AdminGroups.Select(g => new AppAssignment { Kind = AssignmentKind.Group, Name = g }).ToList(),
             };
+            AppAccess.Normalize(demo);
             db.SaveApp(demo);
             var err = sp.GetRequiredService<RemoteAppPublisher>().Publish(demo);
             if (err != null) log.LogWarning("Ukážkovú aplikáciu sa nepodarilo publikovať: {Err}", err);

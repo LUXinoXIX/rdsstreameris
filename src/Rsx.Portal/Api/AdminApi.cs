@@ -41,11 +41,15 @@ public static partial class AdminApi
             if (db.GetApps().Any(a => a.Id != input.Id && string.Equals(a.Alias, input.Alias, StringComparison.OrdinalIgnoreCase)))
                 return Results.BadRequest(new { message = "Tento alias už používa iná aplikácia." });
 
+            AppAccess.Normalize(input);
+
             var old = db.GetApp(input.Id);
             db.SaveApp(input);
-            string? warning = null;
             if (old != null && !string.Equals(old.Alias, input.Alias, StringComparison.OrdinalIgnoreCase)) publisher.Unpublish(old.Alias);
-            warning = publisher.Publish(input);
+            var warning = publisher.Publish(input);
+            if (old == null || !AppAccess.SameAssignments(old, input))
+                db.Audit(u.Identity!.Name, AuthService.ClientIp(http), "admin.app_access_changed",
+                    $"{input.Name}: {(input.Assignments.Count == 0 ? "len admini" : string.Join(", ", input.Assignments.Select(AppAccess.Describe)))}");
             db.Audit(u.Identity!.Name, AuthService.ClientIp(http), old == null ? "admin.app_created" : "admin.app_updated", input.Name);
             return Results.Ok(new { app = input, warning, published = publisher.Enabled && warning == null });
         });

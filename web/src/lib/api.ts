@@ -67,6 +67,15 @@ export interface AppTile {
 
 export type PrintMode = 'Agent' | 'Pdf' | 'Disabled';
 
+export type AssignmentKind = 'Group' | 'User';
+
+export interface AppAssignment {
+  kind: AssignmentKind;
+  name: string;
+  sid?: string;
+  displayName?: string;
+}
+
 export interface AppDefinition {
   id: string;
   name: string;
@@ -77,7 +86,7 @@ export interface AppDefinition {
   arguments?: string;
   workingDirectory?: string;
   icon?: string;
-  allowedGroups: string[];
+  assignments: AppAssignment[];
   printing: PrintMode;
   clipboardCopy: boolean;
   clipboardPaste: boolean;

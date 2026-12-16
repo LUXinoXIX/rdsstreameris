@@ -17,7 +17,7 @@ public static class PortalApi
     public static readonly string[] AssetKinds = { "logo-light", "logo-dark", "favicon" };
 
     public static bool CanUse(ClaimsPrincipal user, AppDefinition app) =>
-        app.Enabled && (user.IsPortalAdmin() || app.AllowedGroups.Any(g => user.PortalGroups().Contains(g, StringComparer.OrdinalIgnoreCase)));
+        AppAccess.CanUse(app, user.AccessSubject());
 
     public static void MapPortalApi(this WebApplication app)
     {
