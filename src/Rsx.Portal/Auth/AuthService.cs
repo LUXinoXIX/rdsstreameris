@@ -332,4 +332,21 @@ public static class PrincipalExtensions
 {
     public static bool IsPortalAdmin(this ClaimsPrincipal p) => p.HasClaim(AuthService.AdminClaim, "true");
     public static IReadOnlyList<string> PortalGroups(this ClaimsPrincipal p) => p.FindAll(AuthService.GroupClaim).Select(c => c.Value).ToList();
+
+    /// <summary>
+    /// Kto je prihlásený, pre rozhodovanie o prístupe k aplikáciám. SID používateľa a skupín sú len v pamäti portálu
+    /// (nie v cookie); keď tam nie sú (napr. po reštarte služby), rozhoduje meno a skupiny z cookie.
+    /// </summary>
+    public static Apps.AccessSubject AccessSubject(this ClaimsPrincipal p, CredentialVault? vault = null)
+    {
+        var sid = p.FindFirst(AuthService.SessionClaim)?.Value;
+        var user = sid == null || vault == null ? null : vault.GetUser(sid);
+        return new Apps.AccessSubject(
+            p.Identity?.Name ?? "",
+            user?.RdpUsername,
+            user?.UserSid,
+            user?.Groups ?? p.PortalGroups(),
+            (IReadOnlyCollection<string>?)user?.GroupSids ?? Array.Empty<string>(),
+            p.IsPortalAdmin());
+    }
 }

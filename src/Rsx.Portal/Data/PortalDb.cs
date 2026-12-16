@@ -63,7 +63,12 @@ public sealed class PortalDb
         cmd.CommandText = "SELECT json FROM apps";
         using var r = cmd.ExecuteReader();
         var list = new List<AppDefinition>();
-        while (r.Read()) list.Add(JsonSerializer.Deserialize<AppDefinition>(r.GetString(0), Json)!);
+        while (r.Read())
+        {
+            var a = JsonSerializer.Deserialize<AppDefinition>(r.GetString(0), Json)!;
+            AppAccess.Normalize(a); // starý záznam (len AllowedGroups) → priradenia skupín
+            list.Add(a);
+        }
         return list.OrderBy(a => a.SortOrder).ThenBy(a => a.Name, StringComparer.CurrentCultureIgnoreCase).ToList();
     }
 

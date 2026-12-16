@@ -14,7 +14,10 @@ public sealed record UserIdentity(
     string DisplayName,
     string RdpUsername,   // meno pre RDP prihlásenie
     string? RdpDomain,
-    IReadOnlyList<string> Groups);
+    IReadOnlyList<string> Groups,
+    string? UserSid = null,                    // SID používateľa (len pri overení cez AD / Windows)
+    IReadOnlyList<string>? GroupSids = null,   // SID všetkých skupín vrátane vnorených
+    string? BindName = null);                  // LDAP: meno, s ktorým bind uspel (na dotazy do AD v administrácii)
 
 public enum PasswordStatus { Ok, Invalid, Expired, MustChange, Locked, Disabled, Error }
 
@@ -87,8 +90,10 @@ public sealed class WindowsPasswordVerifier(IOptions<PortalOptions> options, ILo
         {
             using var identity = new WindowsIdentity(token);
             var groups = new List<string>();
+            var groupSids = new List<string>();
             foreach (var sid in identity.Groups ?? new IdentityReferenceCollection())
             {
+                groupSids.Add(sid.Value);
                 try { groups.Add(UserNameParser.ShortGroupName(sid.Translate(typeof(NTAccount)).Value)); }
                 catch (IdentityNotMappedException) { }
             }
@@ -97,7 +102,8 @@ public sealed class WindowsPasswordVerifier(IOptions<PortalOptions> options, ILo
             var samDomain = bs > 0 ? full[..bs] : domain;
             var sam = bs > 0 ? full[(bs + 1)..] : user;
             return Task.FromResult(new PasswordResult(PasswordStatus.Ok,
-                new UserIdentity(full, sam, sam, samDomain, groups.Distinct(StringComparer.OrdinalIgnoreCase).ToList())));
+                new UserIdentity(full, sam, sam, samDomain, groups.Distinct(StringComparer.OrdinalIgnoreCase).ToList(),
+                    identity.User?.Value, groupSids.Distinct(StringComparer.OrdinalIgnoreCase).ToList())));
         }
         finally
         {
@@ -173,7 +179,7 @@ public sealed class LdapPasswordVerifier(IOptions<PortalOptions> options, ILogge
             var filter = isUpn
                 ? $"(&(objectCategory=person)(userPrincipalName={Escape(user)}))"
                 : $"(&(objectCategory=person)(sAMAccountName={Escape(sam)}))";
-            var search = (SearchResponse)conn.SendRequest(new SearchRequest(o.BaseDn, filter, SearchScope.Subtree, "distinguishedName", "displayName", "sAMAccountName"));
+            var search = (SearchResponse)conn.SendRequest(new SearchRequest(o.BaseDn, filter, SearchScope.Subtree, "distinguishedName", "displayName", "sAMAccountName", "objectSid", "primaryGroupID"));
             if (search.Entries.Count == 0) return Task.FromResult(new PasswordResult(PasswordStatus.Error, Message: "Účet sa v AD nenašiel."));
             var entry = search.Entries[0];
             string dn = entry.DistinguishedName;
@@ -182,14 +188,22 @@ public sealed class LdapPasswordVerifier(IOptions<PortalOptions> options, ILogge
 
             // Všetky skupiny vrátane vnorených (LDAP_MATCHING_RULE_IN_CHAIN).
             var groupSearch = (SearchResponse)conn.SendRequest(new SearchRequest(o.BaseDn,
-                $"(&(objectCategory=group)(member:1.2.840.113556.1.4.1941:={Escape(dn)}))", SearchScope.Subtree, "sAMAccountName", "cn"));
+                $"(&(objectCategory=group)(member:1.2.840.113556.1.4.1941:={Escape(dn)}))", SearchScope.Subtree, "sAMAccountName", "cn", "objectSid"));
             var groups = groupSearch.Entries.Cast<SearchResultEntry>()
                 .Select(e => Attr(e, "sAMAccountName") ?? Attr(e, "cn") ?? "")
                 .Where(g => g.Length > 0).Distinct(StringComparer.OrdinalIgnoreCase).ToList();
 
+            // SID používateľa a skupín, aby priradenie prežilo premenovanie v AD. Primárna skupina (Domain Users)
+            // nie je v atribúte member, jej SID je doména používateľa + primaryGroupID.
+            string? userSid = Sid.FromAttribute(entry, "objectSid");
+            var groupSids = groupSearch.Entries.Cast<SearchResultEntry>().Select(e => Sid.FromAttribute(e, "objectSid")).OfType<string>().ToList();
+            if (userSid != null && int.TryParse(Attr(entry, "primaryGroupID"), out var rid) && rid > 0)
+                groupSids.Add(userSid[..userSid.LastIndexOf('-')] + "-" + rid);
+
             string? netbios = domain ?? options.Value.DefaultDomain;
             return Task.FromResult(new PasswordResult(PasswordStatus.Ok,
-                new UserIdentity(netbios != null ? $"{netbios}\\{samName}" : samName, display, samName, netbios, groups)));
+                new UserIdentity(netbios != null ? $"{netbios}\\{samName}" : samName, display, samName, netbios, groups,
+                    userSid, groupSids.Distinct(StringComparer.OrdinalIgnoreCase).ToList(), bindName)));
         }
         catch (LdapException ex) when (ex.ErrorCode == 49)
         {

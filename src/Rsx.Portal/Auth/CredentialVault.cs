@@ -84,6 +84,9 @@ public sealed class CredentialVault
         return (e.User, Encoding.UTF8.GetString(_protector.Unprotect(e.Password)));
     }
 
+    /// <summary>Údaje o používateľovi bez dešifrovania hesla (na rozhodovanie o prístupe).</summary>
+    public UserIdentity? GetUser(string id) => _entries.TryGetValue(id, out var e) ? e.User : null;
+
     public void Remove(string id) => _entries.TryRemove(id, out _);
 
     public void Cleanup()

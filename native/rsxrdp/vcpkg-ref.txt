@@ -1,1 +1,4 @@
-vcpkg runner default; zmeň tento súbor na vynútenie nového buildu cache
+8368ff802ace7d599c4293befc3718a4ec324d78
+# Commit microsoft/vcpkg, z ktorého sa berú FreeRDP 3.32.2, OpenSSL 3.5.10, zlib 1.4 a cJSON 1.7.19 (ako vo vydaní 0.1.143).
+# Bez pevného commitu CI použil vcpkg z obrazu runnera, ktorý sa 13. 12. 2026 aktualizoval na FreeRDP 3.34.0,
+# a od 0.1.144 sa na serveri prerušovalo spojenie s aplikáciami. Novšiu verziu FreeRDP meniť len vedome a s testom na serveri.

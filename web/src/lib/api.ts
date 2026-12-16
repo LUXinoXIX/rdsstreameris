@@ -34,12 +34,23 @@ export const api = {
   },
 };
 
+export type Theme = 'Default' | 'Light' | 'Dark' | 'Sidebar';
+export type Density = 'Compact' | 'Normal' | 'Spacious';
+export type LoginBackground = 'Gradient' | 'Solid' | 'Image';
+
 export interface PublicConfig {
   portalName: string;
   accentColor: string;
   loginMessage?: string;
   assetVersion: number;
   assets: string[];
+  theme: Theme;
+  cornerRadius: number;
+  density: Density;
+  logoLetter?: string;
+  loginBackground: LoginBackground;
+  loginImageDim: number;
+  allowUserTheme: boolean;
   mfaMode: 'None' | 'Totp' | 'Radius';
   showCode: boolean;
   push: boolean;
@@ -67,6 +78,30 @@ export interface AppTile {
 
 export type PrintMode = 'Agent' | 'Pdf' | 'Disabled';
 
+export type AssignmentKind = 'Group' | 'User';
+
+export interface AppAssignment {
+  kind: AssignmentKind;
+  name: string;
+  sid?: string;
+  displayName?: string;
+}
+
+export interface DirectoryEntry {
+  kind: AssignmentKind;
+  name: string;
+  sid?: string;
+  displayName?: string;
+  detail?: string;
+}
+
+export interface AccessReport {
+  user: DirectoryEntry;
+  isAdmin: boolean;
+  groups: DirectoryEntry[];
+  apps: { id: string; name: string; icon?: string; enabled: boolean; visible: boolean; via?: string }[];
+}
+
 export interface AppDefinition {
   id: string;
   name: string;
@@ -77,7 +112,9 @@ export interface AppDefinition {
   arguments?: string;
   workingDirectory?: string;
   icon?: string;
-  allowedGroups: string[];
+  assignments: AppAssignment[];
+  /** Starý formát (len názvy skupín), server ho odvodzuje z priradení. */
+  allowedGroups?: string[];
   printing: PrintMode;
   clipboardCopy: boolean;
   clipboardPaste: boolean;

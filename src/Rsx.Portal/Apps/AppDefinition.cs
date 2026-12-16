@@ -1,3 +1,4 @@
+using System.Text.Json.Serialization;
 using System.Text.RegularExpressions;
 
 namespace Rsx.Portal.Apps;
@@ -16,7 +17,12 @@ public sealed class AppDefinition
     public string? WorkingDirectory { get; set; }
     /// <summary>Ikona ako data URL (PNG/SVG), max. ~256 kB.</summary>
     public string? Icon { get; set; }
-    /// <summary>AD skupiny, ktorých členovia aplikáciu vidia. Prázdne = nikto (okrem adminov).</summary>
+    /// <summary>Používatelia a AD skupiny, ktorí aplikáciu vidia. Prázdne = nikto (okrem adminov).</summary>
+    public List<AppAssignment> Assignments { get; set; } = new();
+    /// <summary>
+    /// Názvy priradených skupín v starom formáte. Portál ho stále zapisuje (odvodené z <see cref="Assignments"/>),
+    /// aby návrat na staršiu verziu nezrušil prístupy skupín; starý záznam bez priradení sa z neho prevedie.
+    /// </summary>
     public List<string> AllowedGroups { get; set; } = new();
     public Infrastructure.PrintMode Printing { get; set; } = Infrastructure.PrintMode.Agent;
     public bool ClipboardCopy { get; set; } = true;
@@ -31,6 +37,23 @@ public sealed class AppDefinition
     public bool StartMaximized { get; set; }
     public bool Enabled { get; set; } = true;
     public int SortOrder { get; set; }
+}
+
+public enum AssignmentKind { Group, User }
+
+/// <summary>
+/// Priradenie aplikácie používateľovi alebo AD skupine. Ak je známy SID, porovnáva sa SID (prežije premenovanie v AD),
+/// inak sa porovnáva názov (starý záznam, demo režim, ručne zadaná skupina).
+/// </summary>
+public sealed class AppAssignment
+{
+    [JsonConverter(typeof(JsonStringEnumConverter))]
+    public AssignmentKind Kind { get; set; } = AssignmentKind.Group;
+    /// <summary>sAMAccountName skupiny alebo používateľa, bez domény.</summary>
+    public string Name { get; set; } = "";
+    public string? Sid { get; set; }
+    /// <summary>Zobrazované meno z AD (len informačne).</summary>
+    public string? DisplayName { get; set; }
 }
 
 public static partial class AliasRules

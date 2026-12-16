@@ -1,9 +1,14 @@
 import { useEffect, useState } from 'react';
-import { api } from '../../lib/api';
-import { useBranding } from '../../lib/branding';
+import { api, type Density, type LoginBackground, type Theme } from '../../lib/api';
+import { lookAttrs, themeNames, useBranding } from '../../lib/branding';
+import { loginBackgroundClass, loginBackgroundStyle } from '../Login';
 
 export interface PortalSettings {
-  branding: { portalName: string; accentColor: string; loginMessage?: string; assetVersion: number };
+  branding: {
+    portalName: string; accentColor: string; loginMessage?: string; assetVersion: number;
+    theme: Theme; cornerRadius: number; density: Density; logoLetter?: string;
+    loginBackground: LoginBackground; loginImageDim: number; allowUserTheme: boolean;
+  };
   mfa: {
     mode: 'None' | 'Totp' | 'Radius';
     skipForInternalNetworks: boolean;
@@ -133,30 +138,122 @@ export function MfaAdmin() {
   );
 }
 
+const themeInfo: Record<Theme, string> = {
+  Default: 'Súčasný vzhľad portálu, svetlý alebo tmavý podľa nastavenia systému.',
+  Light: 'Vždy svetlý, s nenápadnou hlavičkou.',
+  Dark: 'Vždy tmavý, šetrí oči pri dlhej práci.',
+  Sidebar: 'Tmavý bočný panel s kategóriami aplikácií.',
+};
+
 export function BrandingAdmin() {
   const { settings, setSettings, save, msg } = useSettings();
   const { config, reload } = useBranding();
   const [err, setErr] = useState<string | null>(null);
+  const [previewView, setPreviewView] = useState<'login' | 'apps'>('apps');
   if (!settings || !config) return null;
   const b = settings.branding;
+  const set = (p: Partial<PortalSettings['branding']>) => setSettings({ ...settings, branding: { ...b, ...p } });
   const upload = async (kind: string, f?: File) => {
     if (!f) return;
     setErr(null);
     try { await api.upload(`/api/admin/branding/${kind}`, f); reload(); } catch (e) { setErr((e as Error).message); }
   };
   const remove = async (kind: string) => { await api.del(`/api/admin/branding/${kind}`); reload(); };
-  const assets = [['logo-light', 'Logo – svetlý režim'], ['logo-dark', 'Logo – tmavý režim'], ['favicon', 'Favicon / ikona aplikácie']] as const;
+  const resetLook = () => set({ theme: 'Default', cornerRadius: 10, density: 'Normal', loginBackground: 'Gradient', loginImageDim: 30, logoLetter: undefined });
+  const assets = [['logo-light', 'Logo – svetlý režim'], ['logo-dark', 'Logo – tmavý režim (aj na tmavom paneli)'], ['favicon', 'Favicon / ikona aplikácie']] as const;
+  const hasBg = config.assets.includes('login-bg');
+  // Náhľad zobrazuje neuložené nastavenie; logo a pozadie sú už nahrané súbory.
+  const look = lookAttrs({ theme: b.theme, accentColor: /^#[0-9a-fA-F]{6}$/.test(b.accentColor) ? b.accentColor : '#2563eb', cornerRadius: b.cornerRadius, density: b.density });
+  const pvConfig = { ...config, ...b, assets: config.assets, assetVersion: config.assetVersion };
+  const pvLogo = config.assets.includes(b.theme === 'Dark' || b.theme === 'Sidebar' ? 'logo-dark' : 'logo-light')
+    ? <img src={`/branding/${b.theme === 'Dark' || b.theme === 'Sidebar' ? 'logo-dark' : 'logo-light'}?v=${config.assetVersion}`} alt="" style={{ height: 26 }} />
+    : config.assets.includes('logo-light') ? <img src={`/branding/logo-light?v=${config.assetVersion}`} alt="" style={{ height: 26 }} />
+    : b.logoLetter ? <span className="logo-mark"><span className="logo-letter" style={{ width: 26, height: 26, fontSize: 13 }}>{b.logoLetter}</span><span className="logo-name">{b.portalName}</span></span>
+    : <span className="logo-text">{b.portalName}</span>;
+  const demoApps = ['Správa', 'Obrazy', 'Evidencia', 'Reporty', 'Sklad', 'Fakturácia'];
+
   return (
     <div className="card">
       <h2>Vzhľad a logo</h2>
       {msg && <div className={'notice ' + msg.kind}>{msg.text}</div>}
       {err && <div className="notice error">{err}</div>}
-      <div className="form-grid">
-        <label>Názov portálu<input value={b.portalName} onChange={(e) => setSettings({ ...settings, branding: { ...b, portalName: e.target.value } })} /></label>
-        <label>Farba akcentu<span className="row"><input type="color" value={b.accentColor} onChange={(e) => setSettings({ ...settings, branding: { ...b, accentColor: e.target.value } })} /><input value={b.accentColor} onChange={(e) => setSettings({ ...settings, branding: { ...b, accentColor: e.target.value } })} /></span></label>
-        <label className="span2">Text na prihlasovacej stránke<input value={b.loginMessage ?? ''} onChange={(e) => setSettings({ ...settings, branding: { ...b, loginMessage: e.target.value || undefined } })} /></label>
+
+      <h3>Téma</h3>
+      <div className="radio-cards themes">
+        {(Object.keys(themeNames) as Theme[]).map((t) => (
+          <label key={t} className={'radio-card' + (b.theme === t ? ' on' : '')}>
+            <input type="radio" name="theme" checked={b.theme === t} onChange={() => set({ theme: t })} />
+            <span className="theme-swatch" {...lookAttrs({ theme: t, accentColor: b.accentColor, cornerRadius: 6, density: 'Normal' })}><i /><i /><i /></span>
+            <b>{themeNames[t]}</b><span className="small muted">{themeInfo[t]}</span>
+          </label>
+        ))}
       </div>
-      <div className="row"><button className="primary" onClick={() => save()}>Uložiť</button></div>
+      <label className="check row"><input type="checkbox" checked={b.allowUserTheme} onChange={(e) => set({ allowUserTheme: e.target.checked })} /> Používateľ si môže zmeniť tému v hlavičke portálu (voľba sa pamätá v jeho prehliadači)</label>
+
+      <div className="form-grid">
+        <label>Názov portálu<input value={b.portalName} maxLength={80} onChange={(e) => set({ portalName: e.target.value })} /></label>
+        <label>Hlavná farba<span className="row"><input type="color" value={b.accentColor} onChange={(e) => set({ accentColor: e.target.value })} /><input value={b.accentColor} onChange={(e) => set({ accentColor: e.target.value })} /></span></label>
+        <label>Písmeno loga (keď logo nie je nahrané, prázdne = len názov)<input value={b.logoLetter ?? ''} maxLength={2} onChange={(e) => set({ logoLetter: e.target.value || undefined })} placeholder="napr. P" /></label>
+        <label>Zaoblenie rohov: {b.cornerRadius} px<input type="range" min={0} max={24} value={b.cornerRadius} onChange={(e) => set({ cornerRadius: Number(e.target.value) })} /></label>
+        <label>Hustota
+          <select value={b.density} onChange={(e) => set({ density: e.target.value as Density })}>
+            <option value="Compact">Kompaktná</option><option value="Normal">Normálna</option><option value="Spacious">Priestranná</option>
+          </select>
+        </label>
+        <label>Pozadie prihlásenia
+          <select value={b.loginBackground} onChange={(e) => set({ loginBackground: e.target.value as LoginBackground })}>
+            <option value="Gradient">Farebný prechod</option><option value="Solid">Jednofarebné</option><option value="Image">Obrázok (nahraný na server)</option>
+          </select>
+        </label>
+        {b.loginBackground === 'Image' && (
+          <>
+            <label>Obrázok pozadia (JPG/PNG/WebP, max. 2 MB)
+              <span className="row">
+                <input type="file" accept="image/jpeg,image/png,image/webp" onChange={(e) => upload('login-bg', e.target.files?.[0])} />
+                {hasBg && <button type="button" className="ghost small danger" onClick={() => remove('login-bg')}>Odstrániť</button>}
+              </span>
+              {!hasBg && <span className="small">Kým obrázok nenahráte, použije sa farebný prechod.</span>}
+            </label>
+            <label>Stmavenie obrázka: {b.loginImageDim} %<input type="range" min={0} max={70} value={b.loginImageDim} onChange={(e) => set({ loginImageDim: Number(e.target.value) })} /></label>
+          </>
+        )}
+        <label className="span2">Text na prihlasovacej stránke<input value={b.loginMessage ?? ''} onChange={(e) => set({ loginMessage: e.target.value || undefined })} /></label>
+      </div>
+      <div className="row">
+        <button className="primary" onClick={() => save()}>Uložiť</button>
+        <button type="button" onClick={resetLook} title="Téma, zaoblenie, hustota a pozadie ako v pôvodnom vzhľade (farba, názov a logo ostanú)">Obnoviť predvolený vzhľad</button>
+        <span className="muted small">Zmeny vidíte v náhľade, používatelia až po uložení.</span>
+      </div>
+
+      <h3>Náhľad</h3>
+      <div className="row">
+        <button type="button" className={'chip' + (previewView === 'apps' ? ' on' : '')} onClick={() => setPreviewView('apps')}>Aplikácie</button>
+        <button type="button" className={'chip' + (previewView === 'login' ? ' on' : '')} onClick={() => setPreviewView('login')}>Prihlásenie</button>
+      </div>
+      <div className="look-preview" {...look}>
+        {previewView === 'login' ? (
+          <div className={'login-page pv-login ' + loginBackgroundClass(pvConfig)} style={loginBackgroundStyle(pvConfig)}>
+            <div className="login-card">
+              <div className="login-logo">{pvLogo}</div>
+              {b.loginMessage && <p className="muted center">{b.loginMessage}</p>}
+              <div><input placeholder="Meno" readOnly /><input type="password" placeholder="Heslo" readOnly /><button type="button" className="primary wide">Prihlásiť</button></div>
+            </div>
+          </div>
+        ) : (
+          <>
+            <div className="topbar pv-bar"><span className="brand">{pvLogo}</span><span className="spacer" /><span className="user">Ján Vzor</span><button type="button" className="ghost">Odhlásiť</button></div>
+            <div className={b.theme === 'Sidebar' ? 'with-side' : 'no-side'}>
+              {b.theme === 'Sidebar' && <nav className="portal-side"><button type="button" className="on">Všetky aplikácie</button><button type="button">Kancelária</button><button type="button">Sklad</button></nav>}
+              <div className="content">
+                <div className="grid">
+                  {demoApps.map((n) => <div key={n} className="tile"><div className="app-icon placeholder" style={{ width: 44, height: 44, fontSize: 20 }}>{n[0]}</div><div className="tile-name">{n}</div></div>)}
+                </div>
+              </div>
+            </div>
+          </>
+        )}
+      </div>
+
       <h3>Súbory</h3>
       <div className="asset-grid">
         {assets.map(([kind, label]) => (
@@ -172,11 +269,7 @@ export function BrandingAdmin() {
           </div>
         ))}
       </div>
-      <h3>Náhľad hlavičky</h3>
-      <div className="preview-header" style={{ borderColor: b.accentColor }}>
-        {config.assets.includes('logo-light') ? <img src={`/branding/logo-light?v=${config.assetVersion}`} alt="" style={{ height: 30 }} /> : <b>{b.portalName}</b>}
-        <span className="spacer" /><span className="chip on" style={{ background: b.accentColor }}>Aplikácia</span>
-      </div>
+      <p className="muted small">Logo a obrázky sa ukladajú do databázy portálu na serveri.</p>
     </div>
   );
 }
