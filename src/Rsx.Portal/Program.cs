@@ -62,6 +62,13 @@ builder.Services.AddSingleton<Rsx.Portal.Rdp.NativeTunnelHandler>();
 builder.Services.AddSingleton<RadiusClient>();
 builder.Services.AddSingleton<RemoteAppPublisher>();
 builder.Services.AddSingleton<RdpFileBuilder>();
+builder.Services.AddSingleton<IDirectory>(sp =>
+{
+    var o = sp.GetRequiredService<IOptions<PortalOptions>>();
+    return string.Equals(o.Value.AuthProvider, "Demo", StringComparison.OrdinalIgnoreCase)
+        ? new DemoDirectory(o)
+        : new AdDirectory(o, sp.GetRequiredService<ILogger<AdDirectory>>());
+});
 builder.Services.AddScoped<AuthService>();
 builder.Services.AddHostedService<MaintenanceService>();
 

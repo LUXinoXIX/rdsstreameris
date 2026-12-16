@@ -76,6 +76,21 @@ export interface AppAssignment {
   displayName?: string;
 }
 
+export interface DirectoryEntry {
+  kind: AssignmentKind;
+  name: string;
+  sid?: string;
+  displayName?: string;
+  detail?: string;
+}
+
+export interface AccessReport {
+  user: DirectoryEntry;
+  isAdmin: boolean;
+  groups: DirectoryEntry[];
+  apps: { id: string; name: string; icon?: string; enabled: boolean; visible: boolean; via?: string }[];
+}
+
 export interface AppDefinition {
   id: string;
   name: string;

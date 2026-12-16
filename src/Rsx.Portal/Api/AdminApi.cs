@@ -12,6 +12,7 @@ namespace Rsx.Portal.Api;
 
 public sealed record SettingsUpdate(PortalSettings Settings, string? RadiusSecret);
 public sealed record RadiusTest(string Username, string Code);
+public sealed record AccessRow(string Id, string Name, string? Icon, bool Enabled, bool Visible, string? Via);
 
 public static partial class AdminApi
 {
@@ -28,7 +29,8 @@ public static partial class AdminApi
         // ---------- Aplikácie ----------
         admin.MapGet("/apps", (PortalDb db) => Results.Ok(db.GetApps()));
 
-        admin.MapPut("/apps/{id}", (string id, AppDefinition input, PortalDb db, RemoteAppPublisher publisher, IOptions<PortalOptions> o, ClaimsPrincipal u, HttpContext http) =>
+        admin.MapPut("/apps/{id}", async (string id, AppDefinition input, PortalDb db, RemoteAppPublisher publisher, IOptions<PortalOptions> o,
+            IDirectory directory, CredentialVault vault, ClaimsPrincipal u, HttpContext http, ILogger<PortalDb> log, CancellationToken ct) =>
         {
             input.Id = id.ToLowerInvariant();
             if (!IdRegex().IsMatch(input.Id)) return Results.BadRequest(new { message = "ID smie obsahovať len malé písmená, čísla a pomlčku." });
@@ -42,16 +44,27 @@ public static partial class AdminApi
                 return Results.BadRequest(new { message = "Tento alias už používa iná aplikácia." });
 
             AppAccess.Normalize(input);
+            // Ručne zadaným menám skúsi dohľadať SID v AD; keď AD nie je dostupné, priradenie platí podľa názvu.
+            IReadOnlyList<string> unresolved = Array.Empty<string>();
+            var cred = AdminCredential(u, vault);
+            if (cred != null && input.Assignments.Any(a => a.Sid == null))
+            {
+                try { unresolved = await directory.ResolveAsync(input.Assignments, cred, ct); }
+                catch (DirectoryException ex) { log.LogInformation("SID k priradeniam sa nedohľadali: {Message}", ex.Message); }
+                AppAccess.Normalize(input);
+            }
 
             var old = db.GetApp(input.Id);
             db.SaveApp(input);
             if (old != null && !string.Equals(old.Alias, input.Alias, StringComparison.OrdinalIgnoreCase)) publisher.Unpublish(old.Alias);
             var warning = publisher.Publish(input);
+            if (unresolved.Count > 0)
+                warning = (warning == null ? "" : warning + " ") + $"V AD sa nenašli: {string.Join(", ", unresolved)}. Priradenie platí podľa názvu.";
             if (old == null || !AppAccess.SameAssignments(old, input))
                 db.Audit(u.Identity!.Name, AuthService.ClientIp(http), "admin.app_access_changed",
                     $"{input.Name}: {(input.Assignments.Count == 0 ? "len admini" : string.Join(", ", input.Assignments.Select(AppAccess.Describe)))}");
             db.Audit(u.Identity!.Name, AuthService.ClientIp(http), old == null ? "admin.app_created" : "admin.app_updated", input.Name);
-            return Results.Ok(new { app = input, warning, published = publisher.Enabled && warning == null });
+            return Results.Ok(new { app = input, warning, published = publisher.Enabled && unresolved.Count == 0 && warning == null });
         });
 
         admin.MapDelete("/apps/{id}", (string id, PortalDb db, RemoteAppPublisher publisher, ClaimsPrincipal u, HttpContext http) =>
@@ -62,6 +75,36 @@ public static partial class AdminApi
             publisher.Unpublish(a.Alias);
             db.Audit(u.Identity!.Name, AuthService.ClientIp(http), "admin.app_deleted", a.Name);
             return Results.Ok();
+        });
+
+        // ---------- Active Directory: výber používateľov a skupín, prehľad prístupov ----------
+        admin.MapGet("/directory/search", async (string? q, IDirectory directory, CredentialVault vault, ClaimsPrincipal u, CancellationToken ct) =>
+        {
+            q = q?.Trim() ?? "";
+            if (q.Length < 2) return Results.Ok(Array.Empty<DirectoryEntry>());
+            var cred = AdminCredential(u, vault);
+            if (cred == null) return Results.Unauthorized();
+            try { return Results.Ok(await directory.SearchAsync(q, cred, ct)); }
+            catch (DirectoryException ex) { return Results.BadRequest(new { message = ex.Message }); }
+        });
+
+        admin.MapGet("/access", async (string? user, PortalDb db, IDirectory directory, CredentialVault vault, ClaimsPrincipal u, CancellationToken ct) =>
+        {
+            if (string.IsNullOrWhiteSpace(user)) return Results.BadRequest(new { message = "Zadajte používateľa." });
+            var cred = AdminCredential(u, vault);
+            if (cred == null) return Results.Unauthorized();
+            DirectoryUser? found;
+            try { found = await directory.LookupUserAsync(user, cred, ct); }
+            catch (DirectoryException ex) { return Results.BadRequest(new { message = ex.Message }); }
+            if (found == null) return Results.NotFound(new { message = $"Používateľ {user.Trim()} sa v AD nenašiel." });
+            var s = found.Subject;
+            var apps = db.GetApps().Select(a =>
+            {
+                var match = AppAccess.FindMatch(a, s);
+                return new AccessRow(a.Id, a.Name, a.Icon, a.Enabled, AppAccess.CanUse(a, s),
+                    match != null ? AppAccess.Describe(match) : s.IsAdmin ? "administrátor portálu" : null);
+            }).ToList();
+            return Results.Ok(new { user = found.Entry, isAdmin = s.IsAdmin, groups = found.Groups, apps });
         });
 
         // ---------- Nastavenia (prihlásenie a MFA, systém, vzhľad) ----------
@@ -195,6 +238,14 @@ public static partial class AdminApi
             db.Audit(u.Identity!.Name, null, "admin.backup", file);
             return Results.Ok(new { file });
         });
+    }
+
+    /// <summary>Údaje prihláseného admina z pamäte portálu, ktorými sa portál pýta AD.</summary>
+    private static DirectoryCredential? AdminCredential(ClaimsPrincipal u, CredentialVault vault)
+    {
+        var sid = u.FindFirstValue(AuthService.SessionClaim);
+        var c = sid == null ? null : vault.Get(sid);
+        return c == null ? null : new DirectoryCredential(c.Value.User.RdpUsername, c.Value.User.RdpDomain, c.Value.Password);
     }
 
     private static void BumpAssetVersion(PortalDb db)
