@@ -1,6 +1,6 @@
-import { useEffect, useState, type FormEvent } from 'react';
+import { useEffect, useState, type CSSProperties, type FormEvent } from 'react';
 import QRCode from 'qrcode';
-import { api } from '../lib/api';
+import { api, type PublicConfig } from '../lib/api';
 import { Logo, useBranding } from '../lib/branding';
 
 interface LoginResponse {
@@ -99,7 +99,7 @@ export default function Login() {
   const canRemember = !!config && config.mfaMode !== 'None' && config.rememberDeviceDays > 0;
 
   return (
-    <div className="login-page">
+    <div className={'login-page ' + loginBackgroundClass(config)} style={loginBackgroundStyle(config)}>
       <div className="login-card">
         <div className="login-logo"><Logo height={48} /></div>
         {config?.loginMessage && stage === 'login' && <p className="muted center">{config.loginMessage}</p>}
@@ -161,4 +161,19 @@ export default function Login() {
       </div>
     </div>
   );
+}
+
+/** Pozadie prihlásenia podľa nastavenia v Admin → Vzhľad (predvolene farebný prechod ako doteraz). */
+export function loginBackgroundClass(c: Pick<PublicConfig, 'loginBackground' | 'assets'> | null) {
+  const bg = c?.loginBackground ?? 'Gradient';
+  if (bg === 'Image' && c?.assets.includes('login-bg')) return 'bg-image';
+  return bg === 'Solid' ? 'bg-solid' : 'bg-gradient';
+}
+
+export function loginBackgroundStyle(c: Pick<PublicConfig, 'loginBackground' | 'assets' | 'assetVersion' | 'loginImageDim'> | null): CSSProperties | undefined {
+  if (!c || c.loginBackground !== 'Image' || !c.assets.includes('login-bg')) return undefined;
+  const dim = Math.min(70, Math.max(0, c.loginImageDim ?? 30)) / 100;
+  return {
+    backgroundImage: `linear-gradient(rgba(0,0,0,${dim}), rgba(0,0,0,${dim})), url("/branding/login-bg?v=${c.assetVersion}")`,
+  };
 }

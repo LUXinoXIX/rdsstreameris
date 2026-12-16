@@ -1,7 +1,25 @@
 import { useEffect, useMemo, useState } from 'react';
 import { Link } from 'react-router-dom';
-import { api, type AppTile, type Me } from '../lib/api';
-import { Logo } from '../lib/branding';
+import { api, type AppTile, type Me, type Theme } from '../lib/api';
+import { Logo, themeNames, useBranding } from '../lib/branding';
+
+/** Téma, ktorá sa práve zobrazuje (používateľova voľba, ak ju admin povolil, inak téma od admina). */
+export function useActiveTheme(): Theme {
+  const { config, userTheme } = useBranding();
+  return (config?.allowUserTheme && userTheme) || config?.theme || 'Default';
+}
+
+/** Výber témy v hlavičke – len keď to admin povolil. Voľba sa pamätá v prehliadači. */
+function ThemePicker() {
+  const { config, userTheme, setUserTheme } = useBranding();
+  if (!config?.allowUserTheme) return null;
+  return (
+    <select className="theme-picker" value={userTheme ?? ''} onChange={(e) => setUserTheme((e.target.value || null) as Theme | null)} aria-label="Vzhľad" title="Vzhľad portálu">
+      <option value="">Vzhľad: podľa správcu</option>
+      {(Object.keys(themeNames) as Theme[]).map((t) => <option key={t} value={t}>{themeNames[t]}</option>)}
+    </select>
+  );
+}
 
 export function Header({ me }: { me: Me | null }) {
   const logout = async () => {
@@ -12,8 +30,9 @@ export function Header({ me }: { me: Me | null }) {
   };
   return (
     <header className="topbar">
-      <Link to="/" className="brand"><Logo height={30} /></Link>
+      <Link to="/" className="brand"><Logo height={30} onBar /></Link>
       <div className="spacer" />
+      <ThemePicker />
       {me?.isAdmin && <Link to="/admin" className="btn ghost">Administrácia</Link>}
       <span className="user" title={me?.username}>{me?.displayName}</span>
       <button className="ghost" onClick={logout}>Odhlásiť</button>
@@ -49,6 +68,7 @@ export default function Home({ me }: { me: Me | null }) {
     (!category || a.category === category) &&
     (!search || a.name.toLowerCase().includes(search.toLowerCase()) || a.description?.toLowerCase().includes(search.toLowerCase())));
   const favorites = filtered.filter((a) => a.favorite);
+  const sidebar = useActiveTheme() === 'Sidebar';
 
   const toggleFav = async (a: AppTile) => {
     await api.post(`/api/apps/${a.id}/favorite`, { favorite: !a.favorite });
@@ -67,10 +87,18 @@ export default function Home({ me }: { me: Me | null }) {
   return (
     <div className="page">
       <Header me={me} />
+      <div className={sidebar ? 'with-side' : 'no-side'}>
+      {sidebar && (
+        <nav className="portal-side" aria-label="Kategórie">
+          <button className={!category ? 'on' : ''} onClick={() => setCategory(null)}>Všetky aplikácie</button>
+          {categories.map((c) => <button key={c} className={category === c ? 'on' : ''} onClick={() => setCategory(c)}>{c}</button>)}
+          {me?.isAdmin && <Link to="/admin">Administrácia</Link>}
+        </nav>
+      )}
       <main className="content">
         <div className="toolbar">
           <input className="search" placeholder="Hľadať aplikáciu…" value={search} onChange={(e) => setSearch(e.target.value)} autoFocus />
-          {categories.length > 0 && (
+          {!sidebar && categories.length > 0 && (
             <div className="chips">
               <button className={!category ? 'chip on' : 'chip'} onClick={() => setCategory(null)}>Všetky</button>
               {categories.map((c) => <button key={c} className={category === c ? 'chip on' : 'chip'} onClick={() => setCategory(c)}>{c}</button>)}
@@ -88,6 +116,7 @@ export default function Home({ me }: { me: Me | null }) {
         )}
         <div className="grid">{filtered.map((a) => <Tile key={a.id} a={a} />)}</div>
       </main>
+      </div>
     </div>
   );
 }

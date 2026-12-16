@@ -122,6 +122,13 @@ public static partial class AdminApi
             var s = upd.Settings;
             if (!ColorRegex().IsMatch(s.Branding.AccentColor)) return Results.BadRequest(new { message = "Farba musí byť v tvare #RRGGBB." });
             if (string.IsNullOrWhiteSpace(s.Branding.PortalName)) return Results.BadRequest(new { message = "Zadajte názov portálu." });
+            s.Branding.PortalName = s.Branding.PortalName.Trim();
+            if (s.Branding.PortalName.Length > 80) return Results.BadRequest(new { message = "Názov portálu môže mať najviac 80 znakov." });
+            if (!Enum.IsDefined(s.Branding.Theme) || !Enum.IsDefined(s.Branding.Density) || !Enum.IsDefined(s.Branding.LoginBackground))
+                return Results.BadRequest(new { message = "Neplatná téma, hustota alebo pozadie prihlásenia." });
+            s.Branding.CornerRadius = Math.Clamp(s.Branding.CornerRadius, 0, 24);
+            s.Branding.LoginImageDim = Math.Clamp(s.Branding.LoginImageDim, 0, 70);
+            s.Branding.LogoLetter = string.IsNullOrWhiteSpace(s.Branding.LogoLetter) ? null : new string(s.Branding.LogoLetter.Trim().Take(2).ToArray());
             foreach (var n in s.Mfa.InternalNetworks.Where(n => !string.IsNullOrWhiteSpace(n)))
             {
                 var cidr = n.Contains('/') ? n.Trim() : n.Trim() + "/32";
@@ -165,22 +172,28 @@ public static partial class AdminApi
             var form = await req.ReadFormAsync();
             var file = form.Files.FirstOrDefault();
             if (file == null || file.Length == 0) return Results.BadRequest(new { message = "Vyberte súbor." });
-            if (file.Length > 1024 * 1024) return Results.BadRequest(new { message = "Súbor je väčší ako 1 MB." });
+            bool background = kind == "login-bg";
+            long max = background ? 2 * 1024 * 1024 : 1024 * 1024;
+            if (file.Length > max) return Results.BadRequest(new { message = background ? "Obrázok je väčší ako 2 MB." : "Súbor je väčší ako 1 MB." });
             using var ms = new MemoryStream();
             await file.CopyToAsync(ms);
             var data = ms.ToArray();
             var mime = DetectImage(data);
             if (mime == null) return Results.BadRequest(new { message = "Podporované sú PNG, JPG, SVG, ICO a WebP." });
+            if (background && mime is not ("image/png" or "image/jpeg" or "image/webp"))
+                return Results.BadRequest(new { message = "Pozadie prihlásenia môže byť JPG, PNG alebo WebP." });
             db.SaveAsset(kind, mime, data);
             BumpAssetVersion(db);
             db.Audit(u.Identity!.Name, null, "admin.branding_uploaded", kind);
             return Results.Ok();
         }).DisableAntiforgery();
 
-        admin.MapDelete("/branding/{kind}", (string kind, PortalDb db) =>
+        admin.MapDelete("/branding/{kind}", (string kind, PortalDb db, ClaimsPrincipal u) =>
         {
+            if (!PortalApi.AssetKinds.Contains(kind)) return Results.NotFound();
             db.DeleteAsset(kind);
             BumpAssetVersion(db);
+            db.Audit(u.Identity!.Name, null, "admin.branding_deleted", kind);
             return Results.Ok();
         });
 

@@ -14,7 +14,7 @@ public sealed record AppTile(string Id, string Name, string? Description, string
 
 public static class PortalApi
 {
-    public static readonly string[] AssetKinds = { "logo-light", "logo-dark", "favicon" };
+    public static readonly string[] AssetKinds = { "logo-light", "logo-dark", "favicon", "login-bg" };
 
     public static bool CanUse(ClaimsPrincipal user, CredentialVault vault, AppDefinition app) =>
         AppAccess.CanUse(app, user.AccessSubject(vault));
@@ -32,6 +32,13 @@ public static class PortalApi
                 s.Branding.AccentColor,
                 s.Branding.LoginMessage,
                 s.Branding.AssetVersion,
+                s.Branding.Theme,
+                s.Branding.CornerRadius,
+                s.Branding.Density,
+                s.Branding.LogoLetter,
+                s.Branding.LoginBackground,
+                s.Branding.LoginImageDim,
+                s.Branding.AllowUserTheme,
                 assets = AssetKinds.Where(k => db.GetAsset(k) != null).ToArray(),
                 mfaMode = s.Mfa.Mode,
                 showCode,

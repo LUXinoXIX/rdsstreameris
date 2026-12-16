@@ -34,12 +34,23 @@ export const api = {
   },
 };
 
+export type Theme = 'Default' | 'Light' | 'Dark' | 'Sidebar';
+export type Density = 'Compact' | 'Normal' | 'Spacious';
+export type LoginBackground = 'Gradient' | 'Solid' | 'Image';
+
 export interface PublicConfig {
   portalName: string;
   accentColor: string;
   loginMessage?: string;
   assetVersion: number;
   assets: string[];
+  theme: Theme;
+  cornerRadius: number;
+  density: Density;
+  logoLetter?: string;
+  loginBackground: LoginBackground;
+  loginImageDim: number;
+  allowUserTheme: boolean;
   mfaMode: 'None' | 'Totp' | 'Radius';
   showCode: boolean;
   push: boolean;

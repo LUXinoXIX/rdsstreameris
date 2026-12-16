@@ -17,7 +17,29 @@ public sealed class BrandingSettings
     public string? LoginMessage { get; set; }
     /// <summary>Zmení sa pri nahratí loga, aby prehliadač nepoužil starú verziu z cache.</summary>
     public long AssetVersion { get; set; }
+
+    /// <summary>Téma portálu. Default = pôvodný vzhľad (svetlý/tmavý podľa systému), kým admin nevyberie inú.</summary>
+    public PortalTheme Theme { get; set; } = PortalTheme.Default;
+    /// <summary>Zaoblenie rohov v px (0–24). 10 = pôvodný vzhľad.</summary>
+    public int CornerRadius { get; set; } = 10;
+    public Density Density { get; set; } = Density.Normal;
+    /// <summary>Písmeno (max. 2 znaky) v štvorčeku s farbou akcentu, keď nie je nahrané logo. Prázdne = len názov.</summary>
+    public string? LogoLetter { get; set; }
+    public LoginBackground LoginBackground { get; set; } = LoginBackground.Gradient;
+    /// <summary>Stmavenie obrázka na pozadí prihlásenia v percentách (0–70).</summary>
+    public int LoginImageDim { get; set; } = 30;
+    /// <summary>Používateľ si môže v hlavičke zvoliť inú tému (uloží sa v jeho prehliadači).</summary>
+    public bool AllowUserTheme { get; set; }
 }
+
+[JsonConverter(typeof(JsonStringEnumConverter))]
+public enum PortalTheme { Default, Light, Dark, Sidebar }
+
+[JsonConverter(typeof(JsonStringEnumConverter))]
+public enum Density { Compact, Normal, Spacious }
+
+[JsonConverter(typeof(JsonStringEnumConverter))]
+public enum LoginBackground { Gradient, Solid, Image }
 
 [JsonConverter(typeof(JsonStringEnumConverter))]
 public enum MfaMode { None, Totp, Radius }
