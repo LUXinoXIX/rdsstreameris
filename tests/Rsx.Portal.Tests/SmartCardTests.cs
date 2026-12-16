@@ -205,7 +205,8 @@ public unsafe class SmartCardShimTests
     public void Winscard_calls_through_the_native_shim_reach_the_agent_bridge()
     {
         var path = Environment.GetEnvironmentVariable("RSX_SCARD_DLL");
-        if (!OperatingSystem.IsWindows() || string.IsNullOrEmpty(path) || !File.Exists(path)) return; // mimo Windows CI
+        if (!OperatingSystem.IsWindows() || string.IsNullOrEmpty(path)) return; // mimo Windows CI
+        Assert.True(File.Exists(path), $"rsxscard.dll nenájdená: {path}");
 
         var lib = NativeLibrary.Load(Path.GetFullPath(path));
         var card = new FakeCard();

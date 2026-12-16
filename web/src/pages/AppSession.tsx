@@ -214,11 +214,12 @@ export default function AppSession() {
         const id = args[0] ?? '';
         let request: Uint8Array;
         try { request = base64ToBytes(args[1] ?? ''); } catch { tunnel.sendMessage('rsx-scard', id, ''); return; }
-        const w = window as unknown as { __rsxScard?: number };
+        const w = window as unknown as { __rsxScard?: number; __rsxScardOk?: number };
         w.__rsxScard = (w.__rsxScard ?? 0) + 1; // počet volaní (test)
         if (!scardAgent.current) scardAgent.current = new SmartCardAgent(agentPort.current);
         void scardAgent.current.call(request).then((response) => {
           request.fill(0);
+          if (response) w.__rsxScardOk = (w.__rsxScardOk ?? 0) + 1;
           tunnel.sendMessage('rsx-scard', id, response ? bytesToBase64(response) : '');
           response?.fill(0);
         });

@@ -330,7 +330,10 @@ try {
   const st24 = await statsNow();
   note(`Poznámkový blok znova: ${await state()}, plátno ${st24} => ${parseFloat(st24) > 15 ? 'OK – okno je nakreslené' : 'CHYBA – okno je prázdne'}`);
   // presmerovanie čítačky kariet (zapnuté v konfigurácii CI, agent nebeží): server sa pýta, aplikácia beží ďalej
-  note(`čítačka kariet: ${await page.evaluate(() => window.__rsxScard ?? 0)} volaní zo servera cez prehliadač`);
+  {
+    const [calls, answered] = await page.evaluate(() => [window.__rsxScard ?? 0, window.__rsxScardOk ?? 0]);
+    note(`čítačka kariet: ${calls} volaní zo servera cez prehliadač, ${answered} vybavil agent => ${calls > 0 && answered === calls ? 'OK' : 'POZOR – agent neodpovedal'}`);
+  }
   const maxed = await barButton('Obnoviť veľkosť').count();
   note(`spustenie maximalizovane: ${maxed ? 'OK – okno je maximalizované' : 'CHYBA – okno nie je maximalizované'}, okná ${await page.getAttribute('.session-bar', 'data-geom').catch(() => '?')}`);
 

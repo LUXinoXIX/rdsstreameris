@@ -141,6 +141,12 @@ jobs:
           path: out/portal
           retention-days: 3
 
+      - uses: actions/upload-artifact@v7
+        with:
+          name: agent-build
+          path: out/agent
+          retention-days: 3
+
       - name: Inno Setup 7 (NuGet Tools.InnoSetup)
         shell: pwsh
         run: |
@@ -193,6 +199,11 @@ jobs:
           name: portal-build
           path: portal
 
+      - uses: actions/download-artifact@v7
+        with:
+          name: agent-build
+          path: agent
+
       - name: Zapnúť RDP a RemoteApp, vytvoriť testovací účet
         shell: pwsh
         run: |
@@ -237,6 +248,13 @@ jobs:
             }
           }
           $cfg | ConvertTo-Json -Depth 6 | Out-File "$data\config.json" -Encoding utf8
+          # agent na „klientovi“ (ten istý runner) pre čítačku kariet: prehliadač → agent → winscard (čítačka tu nie je)
+          New-Item 'HKLM:\SOFTWARE\RSX\PrintAgent' -Force | Out-Null
+          Set-ItemProperty 'HKLM:\SOFTWARE\RSX\PrintAgent' -Name PortalUrl -Value 'http://127.0.0.1:5080'
+          Start-Service SCardSvr -ErrorAction SilentlyContinue
+          $agent = Start-Process -FilePath "$pwd\agent\RsxPrintAgent.exe" -PassThru
+          Start-Sleep 3
+          Write-Host "Agent beží: $(-not $agent.HasExited), služba čipových kariet: $((Get-Service SCardSvr -ErrorAction SilentlyContinue).Status)"
           Push-Location tests/e2e
           npm install --no-audit --no-fund 2>&1 | Out-Null
           npx playwright install chromium 2>&1 | Select-Object -Last 2
