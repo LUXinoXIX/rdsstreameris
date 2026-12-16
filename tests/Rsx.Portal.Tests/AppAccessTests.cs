@@ -110,6 +110,17 @@ public class AppAccessTests
     }
 
     [Fact]
+    public void Normalize_AdminInput_RemovingAllAssignmentsDoesNotRestoreOldGroups()
+    {
+        // Admin odobral všetky priradenia, editor však ešte poslal starý zoznam skupín.
+        var app = new AppDefinition { Id = "a", Name = "A", Assignments = new(), AllowedGroups = new() { "APP-A", "APP-B" } };
+        AppAccess.Normalize(app, convertLegacy: false);
+        Assert.Empty(app.Assignments);
+        Assert.Empty(app.AllowedGroups);
+        Assert.False(AppAccess.CanUse(app, Subject("jan", new[] { "APP-A" })));
+    }
+
+    [Fact]
     public void Kind_IsSerializedAsText()
     {
         var s = JsonSerializer.Serialize(U("jan"), PortalDb.Json);

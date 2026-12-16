@@ -24,7 +24,9 @@ export default function AppsAdmin() {
     if (!edit) return;
     try {
       const id = edit.id || slug(edit.name);
-      const r = await api.put<{ warning?: string; published: boolean }>(`/api/admin/apps/${encodeURIComponent(id)}`, { ...edit, id });
+      // allowedGroups (starý formát) server odvodí z priradení; neposielame ho, aby sa odobraté skupiny nevrátili.
+      const { allowedGroups: _legacy, ...body } = edit;
+      const r = await api.put<{ warning?: string; published: boolean }>(`/api/admin/apps/${encodeURIComponent(id)}`, { ...body, id });
       setMsg(r.warning ? { kind: 'warn', text: 'Uložené, ale: ' + r.warning } : { kind: 'ok', text: r.published ? 'Uložené a publikované ako RemoteApp.' : 'Uložené.' });
       setEdit(null);
       load();

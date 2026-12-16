@@ -113,6 +113,8 @@ export interface AppDefinition {
   workingDirectory?: string;
   icon?: string;
   assignments: AppAssignment[];
+  /** Starý formát (len názvy skupín), server ho odvodzuje z priradení. */
+  allowedGroups?: string[];
   printing: PrintMode;
   clipboardCopy: boolean;
   clipboardPaste: boolean;

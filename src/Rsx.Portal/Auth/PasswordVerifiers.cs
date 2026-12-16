@@ -16,7 +16,8 @@ public sealed record UserIdentity(
     string? RdpDomain,
     IReadOnlyList<string> Groups,
     string? UserSid = null,                    // SID používateľa (len pri overení cez AD / Windows)
-    IReadOnlyList<string>? GroupSids = null);  // SID všetkých skupín vrátane vnorených
+    IReadOnlyList<string>? GroupSids = null,   // SID všetkých skupín vrátane vnorených
+    string? BindName = null);                  // LDAP: meno, s ktorým bind uspel (na dotazy do AD v administrácii)
 
 public enum PasswordStatus { Ok, Invalid, Expired, MustChange, Locked, Disabled, Error }
 
@@ -202,7 +203,7 @@ public sealed class LdapPasswordVerifier(IOptions<PortalOptions> options, ILogge
             string? netbios = domain ?? options.Value.DefaultDomain;
             return Task.FromResult(new PasswordResult(PasswordStatus.Ok,
                 new UserIdentity(netbios != null ? $"{netbios}\\{samName}" : samName, display, samName, netbios, groups,
-                    userSid, groupSids.Distinct(StringComparer.OrdinalIgnoreCase).ToList())));
+                    userSid, groupSids.Distinct(StringComparer.OrdinalIgnoreCase).ToList(), bindName)));
         }
         catch (LdapException ex) when (ex.ErrorCode == 49)
         {

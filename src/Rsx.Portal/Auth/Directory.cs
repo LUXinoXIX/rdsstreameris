@@ -10,7 +10,8 @@ namespace Rsx.Portal.Auth;
 public sealed record DirectoryEntry(AssignmentKind Kind, string Name, string? Sid, string? DisplayName, string? Detail);
 
 /// <summary>Prihlasovacie údaje, ktorými sa portál pýta AD (údaje prihláseného admina z pamäte portálu).</summary>
-public sealed record DirectoryCredential(string User, string? Domain, string Password);
+/// <param name="BindName">Meno, s ktorým sa podarilo prihlásenie cez LDAP (napr. UPN); ak je známe, použije sa na pripojenie.</param>
+public sealed record DirectoryCredential(string User, string? Domain, string Password, string? BindName = null);
 
 /// <summary>Používateľ z AD so všetkými skupinami (pre prehľad prístupov).</summary>
 public sealed record DirectoryUser(DirectoryEntry Entry, AccessSubject Subject, IReadOnlyList<DirectoryEntry> Groups);
@@ -169,7 +170,8 @@ public sealed class AdDirectory(IOptions<PortalOptions> options, ILogger<AdDirec
             if (ldapMode)
             {
                 conn.AuthType = AuthType.Basic;
-                var bindName = !string.IsNullOrWhiteSpace(l.UpnSuffix) ? $"{cred.User}@{l.UpnSuffix}"
+                var bindName = !string.IsNullOrWhiteSpace(cred.BindName) ? cred.BindName
+                    : !string.IsNullOrWhiteSpace(l.UpnSuffix) ? $"{cred.User}@{l.UpnSuffix}"
                     : !string.IsNullOrWhiteSpace(cred.Domain) ? $"{cred.Domain}\\{cred.User}" : cred.User;
                 conn.Bind(new NetworkCredential(bindName, cred.Password));
             }

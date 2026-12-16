@@ -43,7 +43,8 @@ public static partial class AdminApi
             if (db.GetApps().Any(a => a.Id != input.Id && string.Equals(a.Alias, input.Alias, StringComparison.OrdinalIgnoreCase)))
                 return Results.BadRequest(new { message = "Tento alias už používa iná aplikácia." });
 
-            AppAccess.Normalize(input);
+            // Priradenia platia tak, ako ich poslal admin; starý zoznam skupín sa z nich len odvodí.
+            AppAccess.Normalize(input, convertLegacy: false);
             // Ručne zadaným menám skúsi dohľadať SID v AD; keď AD nie je dostupné, priradenie platí podľa názvu.
             IReadOnlyList<string> unresolved = Array.Empty<string>();
             var cred = AdminCredential(u, vault);
@@ -51,7 +52,7 @@ public static partial class AdminApi
             {
                 try { unresolved = await directory.ResolveAsync(input.Assignments, cred, ct); }
                 catch (DirectoryException ex) { log.LogInformation("SID k priradeniam sa nedohľadali: {Message}", ex.Message); }
-                AppAccess.Normalize(input);
+                AppAccess.Normalize(input, convertLegacy: false);
             }
 
             var old = db.GetApp(input.Id);
@@ -258,7 +259,7 @@ public static partial class AdminApi
     {
         var sid = u.FindFirstValue(AuthService.SessionClaim);
         var c = sid == null ? null : vault.Get(sid);
-        return c == null ? null : new DirectoryCredential(c.Value.User.RdpUsername, c.Value.User.RdpDomain, c.Value.Password);
+        return c == null ? null : new DirectoryCredential(c.Value.User.RdpUsername, c.Value.User.RdpDomain, c.Value.Password, c.Value.User.BindName);
     }
 
     private static void BumpAssetVersion(PortalDb db)

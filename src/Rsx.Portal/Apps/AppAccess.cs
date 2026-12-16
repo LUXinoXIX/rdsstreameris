@@ -41,12 +41,14 @@ public static class AppAccess
 
     /// <summary>
     /// Zjednotí priradenia: orezané mená bez domény, bez prázdnych a duplicít, SID len platný.
-    /// Starý záznam bez priradení prevedie zo zoznamu skupín a zoznam skupín (starý formát) odvodí z priradení.
+    /// Starý záznam bez priradení prevedie zo zoznamu skupín (len pri načítaní z databázy, convertLegacy = true;
+    /// zo vstupu admina nie, inak by sa po odobratí všetkých priradení vrátili staré skupiny) a zoznam skupín
+    /// (starý formát) odvodí z priradení.
     /// </summary>
-    public static void Normalize(AppDefinition app)
+    public static void Normalize(AppDefinition app, bool convertLegacy = true)
     {
         var source = app.Assignments ?? new List<AppAssignment>();
-        if (source.Count == 0 && app.AllowedGroups is { Count: > 0 })
+        if (convertLegacy && source.Count == 0 && app.AllowedGroups is { Count: > 0 })
             source = app.AllowedGroups.Select(g => new AppAssignment { Kind = AssignmentKind.Group, Name = g }).ToList();
 
         var list = new List<AppAssignment>();
