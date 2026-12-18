@@ -183,9 +183,14 @@ try {
   const geom2 = JSON.parse((await page2.locator('.session-bar').getAttribute('data-geom')) || '[]');
   if (geom2[0]) await page2.mouse.click(geom2[0][0] + 60, geom2[0][1] + 112); // bunka v mriežke znakov
   note(`okno Mapy znakov na obrazovke: ${JSON.stringify(geom2)}`);
+  await page2.waitForTimeout(1500);
+  const beforeScroll = await masked();
   for (let i = 0; i < 4; i++) { await page2.keyboard.press('PageDown'); await page2.waitForTimeout(250); }
   await page2.waitForTimeout(1500);
   await shot(page2, '11d-mriezka-posunuta');
+  // posun obsahu nesmie zmazať obraz okolo posúvanej oblasti (myš sa medzitým nehýbe, nič iné sa neprekreslí)
+  const afterScroll = await masked();
+  note(`obraz okolo posúvanej mriežky: pred ${beforeScroll} %, po posune ${afterScroll} % viditeľného => ${afterScroll >= beforeScroll - 5 ? 'OK – okolie ostalo nakreslené' : 'CHYBA – okolie po posune očernelo'}`);
   for (let i = 0; i < 4; i++) { await page2.keyboard.press('PageUp'); await page2.waitForTimeout(250); }
   await page2.waitForTimeout(1500);
   await shot(page2, '11e-mriezka-spat');

@@ -38,6 +38,9 @@ public sealed partial class NativeTunnelHandler(TunnelRegistry registry, DataPat
 
     private const int BlobChunk = 6144; // bajtov pred base64
     private const int MaxOutstandingSyncs = 2; // menej snímok vo fronte = kratšia odozva; zmeny sa medzitým zlúčia
+    // Režim kreslenia pre „copy“: 14 = OVER. Režim 12 (SRC) je v prehliadači canvas „copy“, ktorý vymaže celé plátno
+    // okrem skopírovaného pásu – okolie posúvanej oblasti by ostalo čierne. Obraz je nepriehľadný, OVER skopíruje to isté.
+    private const string CopyMask = "14";
 
     [GeneratedRegex("[^A-Za-z0-9._-]")]
     private static partial Regex UnsafeChars();
@@ -386,7 +389,7 @@ public sealed partial class NativeTunnelHandler(TunnelRegistry registry, DataPat
                         foreach (var c in copies)
                         {
                             await FrameI("copy", "0", c.Src.X.ToString(), c.Src.Y.ToString(), c.Src.W.ToString(), c.Src.H.ToString(),
-                                "12", "0", c.Dx.ToString(), c.Dy.ToString());
+                                CopyMask, "0", c.Dx.ToString(), c.Dy.ToString());
                             encoder.NoteCopy(c);
                             shadow.Copy(c);
                             copiesSent++;
@@ -413,7 +416,7 @@ public sealed partial class NativeTunnelHandler(TunnelRegistry registry, DataPat
                                 if (scroll is { } sc)
                                 {
                                     await FrameI("copy", "0", sc.Copy.Src.X.ToString(), sc.Copy.Src.Y.ToString(), sc.Copy.Src.W.ToString(), sc.Copy.Src.H.ToString(),
-                                        "12", "0", sc.Copy.Dx.ToString(), sc.Copy.Dy.ToString());
+                                        CopyMask, "0", sc.Copy.Dx.ToString(), sc.Copy.Dy.ToString());
                                     encoder.NoteCopy(sc.Copy);
                                     shadow.Copy(sc.Copy);
                                     scrollsDetected++;
