@@ -30,6 +30,8 @@ const PHASE_LABEL: Record<Phase, string> = {
 // Kódy, pri ktorých sa po prerušení už fungujúceho spojenia pokúsime automaticky pripojiť znova.
 const RETRYABLE = new Set([0x0200, 0x0202, 0x0203, 0x0207, 0x0208]);
 const MAX_AUTO_RETRIES = 3;
+// Pri týchto chybách ukážeme aj technický dôvod zo servera (kód ukončenia RDP alebo text FreeRDP).
+const DETAIL_CODES = new Set([0x0200, 0x0203, 0x0208]);
 
 const ERRORS: Record<number, string> = {
   0x0201: 'Server je preťažený. Skúste to o chvíľu.',
@@ -74,6 +76,8 @@ export default function AppSession() {
   const [phase, setPhase] = useState<Phase>('checking');
   const [message, setMessage] = useState<string>('');
   const [errCode, setErrCode] = useState<number>(0);
+  // technický dôvod zo servera (kód ukončenia RDP) – pomáha správcovi pri hľadaní príčiny v logu
+  const [detail, setDetail] = useState<string>('');
   const [otherClient, setOtherClient] = useState<string | null>(null);
   const [toast, setToast] = useState<string | null>(null);
   const [fullscreen, setFullscreen] = useState(false);
@@ -106,6 +110,7 @@ export default function AppSession() {
   const start = () => {
     userDisconnect.current = false;
     setMessage('');
+    setDetail('');
     setPhase((p) => (p === 'reconnecting' ? p : 'connecting'));
     setAttempt((a) => a + 1);
   };
@@ -203,6 +208,8 @@ export default function AppSession() {
     const guacInstruction = tunnel.oninstruction;
     tunnel.oninstruction = (opcode: string, args: string[]) => {
       if (opcode === 'rsx-logout') { if (clientRef.current === client) loggedOut(); return; }
+      // dôvod, prečo server spojenie ukončil (príde tesne pred „disconnect“)
+      if (opcode === 'rsx-end') { if (clientRef.current === client) setDetail(args[0] ?? ''); return; }
       if (opcode === 'sync') (window as unknown as { __rsxSyncs?: number }).__rsxSyncs = ((window as unknown as { __rsxSyncs?: number }).__rsxSyncs ?? 0) + 1; // počet snímok (meranie v teste)
       if (opcode !== 'rsx-windows') { guacInstruction?.(opcode, args); return; }
       if (clientRef.current !== client) return;
@@ -365,6 +372,7 @@ export default function AppSession() {
       setPhase('error');
       setErrCode(status.code);
       setMessage(ERRORS[status.code] ?? `Spojenie bolo prerušené (kód ${status.code}${status.message ? ': ' + status.message : ''}).`);
+      if (ERRORS[status.code] && DETAIL_CODES.has(status.code) && status.message) setDetail(status.message);
     };
 
     // Schránka: server → PC
@@ -566,6 +574,7 @@ export default function AppSession() {
     const c = clientRef.current;
     clientRef.current = null;
     c?.disconnect();
+    setDetail('');
     setPhase('disconnected');
   };
 
@@ -744,6 +753,7 @@ export default function AppSession() {
                 {app && <div className="overlay-app"><AppIcon icon={app.icon} name={app.name} size={48} /><span>{app.name}</span></div>}
                 <h3>Spojenie s aplikáciou je prerušené</h3>
                 <p>Aplikácia <b>{app?.name ?? ''}</b> na serveri beží ďalej. Po opätovnom pripojení budete pokračovať tam, kde ste skončili.</p>
+                {detail && <p className="muted">Dôvod zo servera: {detail}</p>}
                 <div className="row">
                   <button className="primary" onClick={reconnect}>Pripojiť znova</button>
                   <button onClick={closeTab}>Zavrieť kartu</button>
@@ -754,6 +764,7 @@ export default function AppSession() {
               <>
                 <h3>{errCode === 0x0209 ? 'Aplikácia je otvorená inde' : errCode === 0x020A ? 'Relácia vypršala' : 'Spojenie zlyhalo'}</h3>
                 <p>{message}</p>
+                {detail && <p className="muted">Podrobnosti: {detail}</p>}
                 <div className="row">
                   {app && <button className="primary" onClick={reconnect}>{errCode === 0x0209 ? 'Pripojiť sem' : 'Skúsiť znova'}</button>}
                   <button onClick={goToMenu}>Späť do menu</button>

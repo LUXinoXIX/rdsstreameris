@@ -38,6 +38,33 @@ public class RemoteAppWindowTests
     }
 
     [Fact]
+    public void Early_unknown_end_is_a_retryable_error()
+    {
+        // server ukončí spojenie hneď po pripojení (relácia sa ešte odhlasovala) → chyba, prehliadač skúsi znova
+        var early = NativeTunnelHandler.ClassifyEnd(0x01, 2_000, "disconnected by server");
+        Assert.Equal(NativeTunnelHandler.StatusUpstreamUnavailable, early.Code);
+        Assert.Contains("0x00000001", early.Message);
+        Assert.Contains("disconnected by server", early.Message);
+        // neskôr je to bežné odpojenie, len s dôvodom pre kartu
+        var late = NativeTunnelHandler.ClassifyEnd(0x01, NativeTunnelHandler.EarlyEndMs + 1, null);
+        Assert.Equal(0, late.Code);
+        Assert.Equal("kód 0x00000001", late.Message);
+        // známe dôvody sa nemenia ani hneď po pripojení
+        Assert.Equal(NativeTunnelHandler.StatusSessionClosed, NativeTunnelHandler.ClassifyEnd(0x0C, 100, null).Code);
+    }
+
+    [Fact]
+    public void New_tab_does_not_join_a_dead_connection()
+    {
+        Assert.Null(SharedRdp.JoinBlocker(finished: false, ended: false, running: true, connected: true, ageMs: 600_000));
+        Assert.Null(SharedRdp.JoinBlocker(false, false, true, connected: false, ageMs: 5_000)); // ešte sa pripája
+        Assert.NotNull(SharedRdp.JoinBlocker(finished: true, false, true, true, 1_000));
+        Assert.NotNull(SharedRdp.JoinBlocker(false, ended: true, true, true, 1_000));
+        Assert.NotNull(SharedRdp.JoinBlocker(false, false, running: false, true, 1_000));
+        Assert.NotNull(SharedRdp.JoinBlocker(false, false, true, connected: false, ageMs: SharedRdp.ConnectGraceMs + 1));
+    }
+
+    [Fact]
     public void Small_or_one_off_updates_stay_lossless()
     {
         var enc = new UpdateEncoder(jpegAllowed: true);

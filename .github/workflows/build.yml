@@ -47,6 +47,14 @@ jobs:
       - name: FreeRDP 3 pre Windows (vcpkg)
         shell: pwsh
         run: |
+          # Pevné verzie knižníc: vcpkg na commite z vcpkg-ref.txt, nie podľa toho, čo práve má obraz runnera.
+          $ref = (Get-Content native/rsxrdp/vcpkg-ref.txt | Where-Object { $_ -match '^[0-9a-f]{40}$' } | Select-Object -First 1)
+          if (-not $ref) { Write-Error 'vcpkg-ref.txt neobsahuje commit vcpkg'; exit 1 }
+          git -C "$env:VCPKG_INSTALLATION_ROOT" fetch --quiet origin $ref
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          git -C "$env:VCPKG_INSTALLATION_ROOT" checkout --quiet --force $ref
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          Write-Host "vcpkg porty z commitu $ref"
           New-Item -ItemType Directory -Force .vcpkg-cache | Out-Null
           & "$env:VCPKG_INSTALLATION_ROOT\vcpkg.exe" install "freerdp[client]:x64-windows-rsx" --overlay-triplets=native/rsxrdp/triplets --clean-after-build
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
