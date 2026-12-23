@@ -36,6 +36,26 @@ public sealed partial class NativeTunnelHandler(TunnelRegistry registry, DataPat
         _ => (0, ""),
     };
 
+    /// <summary>Čas po pripojení, počas ktorého sa „bežné“ ukončenie zo servera berie ako zlyhané spustenie (skúsi sa znova).</summary>
+    internal const long EarlyEndMs = 30_000;
+
+    /// <summary>
+    /// Ako oznámiť prehliadaču koniec už pripojeného spojenia. Ak server spojenie ukončí krátko po pripojení bez známeho
+    /// dôvodu (napr. sa relácia práve odhlasovala po zatvorení poslednej aplikácie), je to chyba, ktorú prehliadač
+    /// ticho skúsi znova; inak sa karta len odpojí.
+    /// </summary>
+    internal static (int Code, string Message) ClassifyEnd(uint errInfo, long msSinceConnected, string? serverMessage)
+    {
+        var (code, msg) = ClassifyEnd(errInfo);
+        if (code != 0) return (code, msg);
+        if (msSinceConnected < EarlyEndMs)
+            return (StatusUpstreamUnavailable, $"Server ukončil spojenie hneď po pripojení ({DescribeEnd(errInfo, serverMessage)}).");
+        return (0, DescribeEnd(errInfo, serverMessage));
+    }
+
+    internal static string DescribeEnd(uint errInfo, string? serverMessage) =>
+        $"kód 0x{errInfo:X8}" + (string.IsNullOrWhiteSpace(serverMessage) ? "" : $": {serverMessage.Trim()}");
+
     private const int BlobChunk = 6144; // bajtov pred base64
     private const int MaxOutstandingSyncs = 2; // menej snímok vo fronte = kratšia odozva; zmeny sa medzitým zlúčia
     // Režim kreslenia pre „copy“: 14 = OVER. Režim 12 (SRC) je v prehliadači canvas „copy“, ktorý vymaže celé plátno
@@ -159,6 +179,7 @@ public sealed partial class NativeTunnelHandler(TunnelRegistry registry, DataPat
         long lastDump = Environment.TickCount64;
         int dumpNo = 0;
         bool everConnected = false;
+        long connectedAt = Environment.TickCount64;
         int streamCounter = 10;
         int NextStream() => Interlocked.Increment(ref streamCounter) % 1000 + 10;
         var keys = new KeyMapper();
@@ -326,12 +347,14 @@ public sealed partial class NativeTunnelHandler(TunnelRegistry registry, DataPat
                                 break;
                             case RdpState st when st.State == 1:
                                 everConnected = true;
+                                connectedAt = Environment.TickCount64;
                                 log.LogInformation("RDP {App}/{User}: pripojené", app.Id, user.RdpUsername);
                                 if (drivePath != null && app.Upload) await SendI("filesystem", "0", sys.DriveName);
                                 if (drivePath != null && app.Download) watcher = StartDownloadWatcher(drivePath);
                                 break;
                             case RdpState st when st.State == 2 || st.State == 3:
-                                log.LogInformation("RDP {App}/{User} ukončené: {Code:X8} {Msg}", app.Id, user.Username, st.Code, st.Message);
+                                log.LogInformation("RDP {App}/{User} ukončené: {Code:X8} {Msg} ({Sec} s po pripojení karty)", app.Id, user.Username, st.Code, st.Message,
+                                    everConnected ? (Environment.TickCount64 - connectedAt) / 1000 : -1);
                                 if (!everConnected || st.State == 3)
                                 {
                                     int code = st.Message != null && (st.Message.Contains("AUTH", StringComparison.OrdinalIgnoreCase) || st.Message.Contains("LOGON", StringComparison.OrdinalIgnoreCase))
@@ -340,9 +363,14 @@ public sealed partial class NativeTunnelHandler(TunnelRegistry registry, DataPat
                                 }
                                 else
                                 {
-                                    var (endCode, endMsg) = ClassifyEnd(st.Code);
+                                    var (endCode, endMsg) = ClassifyEnd(st.Code, Environment.TickCount64 - connectedAt, st.Message);
                                     if (endCode != 0) await SendI("error", endMsg, endCode.ToString());
-                                    else await SendI("disconnect");
+                                    else
+                                    {
+                                        // dôvod pre kartu (zobrazí ho pri „Spojenie je prerušené“), potom bežné odpojenie
+                                        await SendI("rsx-end", endMsg);
+                                        await SendI("disconnect");
+                                    }
                                 }
                                 return;
                         }

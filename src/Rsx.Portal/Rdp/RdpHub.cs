@@ -22,15 +22,28 @@ public sealed class RdpHub(ILogger<RdpHub> log)
     {
         lock (_gate)
         {
-            if (_shared.TryGetValue(key, out var existing) && !existing.Finished)
+            if (_shared.TryGetValue(key, out var existing))
             {
-                log.LogInformation("Aplikácia {App} sa pripája do existujúceho RDP spojenia (karty: {Count})", app.Id, existing.ViewerCount + 1);
-                return existing.AddViewer(app, launch: true);
+                var reason = SharedRdp.JoinBlocker(existing.Finished, existing.Ended, existing.Session.Running, existing.Connected,
+                    Environment.TickCount64 - existing.CreatedAt);
+                if (reason == null)
+                {
+                    log.LogInformation("Aplikácia {App} sa pripája do existujúceho RDP spojenia (karty: {Count}, pripojené {Age} s)",
+                        app.Id, existing.ViewerCount + 1, (Environment.TickCount64 - existing.CreatedAt) / 1000);
+                    return existing.AddViewer(app, launch: true);
+                }
+                // Mŕtve alebo zaseknuté spojenie: nová karta by sa pripojila do ničoho. Necháme ho dobehnúť pre jeho karty
+                // a pre túto kartu otvoríme nové spojenie.
+                if (!existing.Finished)
+                    log.LogWarning("Existujúce RDP spojenie sa pre {App} nepoužije ({Reason}, karty: {Count}), otváram nové",
+                        app.Id, reason, existing.ViewerCount);
+                _shared.Remove(key);
             }
             var shared = new SharedRdp(key, new RdpSession(), log, OnFinished);
             _shared[key] = shared;
             var viewer = shared.AddViewer(app, launch: false);
-            start(shared.Session);
+            try { start(shared.Session); }
+            catch { _shared.Remove(key); throw; }
             shared.StartPump();
             return viewer;
         }
@@ -44,7 +57,11 @@ public sealed class RdpHub(ILogger<RdpHub> log)
             dispose = viewer.Shared.RemoveViewer(viewer);
             if (dispose && _shared.TryGetValue(viewer.Shared.Key, out var s) && s == viewer.Shared) _shared.Remove(viewer.Shared.Key);
         }
-        if (dispose) _ = Task.Run(viewer.Shared.Dispose);
+        if (dispose)
+        {
+            log.LogInformation("RDP spojenie už nepoužíva žiadna karta, ukončujem ho");
+            _ = Task.Run(viewer.Shared.Dispose);
+        }
     }
 
     private void OnFinished(SharedRdp shared)
@@ -83,6 +100,11 @@ public sealed class SharedRdp
     public RdpSession Session { get; }
     public bool Connected { get; private set; }
     public bool Finished { get; private set; }
+    /// <summary>Server spojenie ukončil (RDP stav 2/3); vlákno ešte môže dobiehať.</summary>
+    public bool Ended { get; private set; }
+    public long CreatedAt { get; } = Environment.TickCount64;
+    /// <summary>Najdlhší čas, počas ktorého sa nová karta môže pridať k ešte nepripojenému spojeniu.</summary>
+    internal const long ConnectGraceMs = 90_000;
     public RdpViewer? Primary { get; private set; }
     public int ViewerCount { get { lock (_gate) return _viewers.Count; } }
 
@@ -114,8 +136,10 @@ public sealed class SharedRdp
             if (launch)
             {
                 // aplikácia už v relácii beží (napr. po zatvorení jej karty) – len ju ukážeme, nespúšťame druhý raz
-                if (_windowApp.Any(kv => kv.Value == app.Id && _windows.TryGetValue(kv.Key, out var w) && w.Owner == 0))
+                // (skryté okná sa nerátajú – zostávajú po aplikácii, ktorá sa práve ukončuje, a nedajú sa ukázať)
+                if (_windowApp.Any(kv => kv.Value == app.Id && _windows.TryGetValue(kv.Key, out var w) && w.Owner == 0 && w.Show != 0))
                 {
+                    _log.LogInformation("Aplikácia {App} už v RDP spojení beží, len ju zobrazujem", app.Id);
                     foreach (var w in _windows.Values.Where(w => AppOfLocked(w.Id) == app.Id && w.Owner == 0 && w.Show == 2))
                         Session.WindowCommand(w.Id, 4);
                 }
@@ -125,6 +149,14 @@ public sealed class SharedRdp
         }
         return v;
     }
+
+    /// <summary>Prečo sa nová karta nesmie pridať k existujúcemu spojeniu, alebo null, ak smie.</summary>
+    internal static string? JoinBlocker(bool finished, bool ended, bool running, bool connected, long ageMs) =>
+        finished ? "spojenie skončilo"
+        : ended ? "server spojenie ukončil"
+        : !running ? "vlákno spojenia nebeží"
+        : !connected && ageMs > ConnectGraceMs ? "spojenie sa nepripojilo"
+        : null;
 
     /// <summary>Odpojí kartu; vráti true, ak spojenie už nikto nepoužíva (treba ho ukončiť).</summary>
     internal bool RemoveViewer(RdpViewer v)
@@ -241,6 +273,10 @@ public sealed class SharedRdp
                     if (z.Active is uint act) _active = act;
                     if (z.Order != null || z.Active != null) MarkWindowsChanged();
                     return;
+                case RdpState st when st.State is 2 or 3:
+                    Ended = true;
+                    Connected = false;
+                    break;
                 case RdpState st when st.State == 1:
                     Connected = true;
                     foreach (var app in _pendingExec) Exec(app);
@@ -377,7 +413,12 @@ public sealed class SharedRdp
 
     internal void Dispose()
     {
-        try { Session.Dispose(); } catch (Exception ex) { _log.LogDebug(ex, "Ukončenie RDP spojenia"); }
+        try
+        {
+            if (!Session.Shutdown())
+                _log.LogWarning("RDP spojenie sa do 10 s neukončilo (natívne vlákno visí pri odpájaní); nové karty ho už nepoužijú");
+        }
+        catch (Exception ex) { _log.LogDebug(ex, "Ukončenie RDP spojenia"); }
     }
 }
 

@@ -143,6 +143,8 @@ public sealed unsafe class RdpSession : IDisposable
     /// <summary>1 aktivovať, 2 minimalizovať, 3 maximalizovať, 4 obnoviť, 5 zavrieť.</summary>
     public void WindowCommand(uint id, int cmd) { if (Connected) RsxRdpNative.WindowCommand(_handle, id, cmd); }
     public void Stop() { if (_handle != IntPtr.Zero) RsxRdpNative.Stop(_handle); }
+    /// <summary>Natívne vlákno spojenia ešte beží (false aj vtedy, keď sa spojenie ešte nespustilo).</summary>
+    public bool Running => _thread?.IsAlive == true;
 
     // ---------- Obraz ----------
     public Task<bool> WaitForChangeAsync(TimeSpan timeout, CancellationToken ct) => _signal.WaitAsync(timeout, ct);
@@ -411,9 +413,12 @@ public sealed unsafe class RdpSession : IDisposable
         return new RdpZOrder(active, order);
     }
 
-    public void Dispose()
+    public void Dispose() => Shutdown();
+
+    /// <summary>Ukončí spojenie; vráti false, ak sa natívne vlákno do 10 s neukončilo (zaseknuté odpájanie).</summary>
+    public bool Shutdown()
     {
-        if (_disposed) return;
+        if (_disposed) return !Running;
         _disposed = true;
         Stop();
         _thread?.Join(TimeSpan.FromSeconds(10));
@@ -422,6 +427,8 @@ public sealed unsafe class RdpSession : IDisposable
             RsxRdpNative.Free(_handle);
             _handle = IntPtr.Zero;
             _self.Free();
+            return true;
         }
+        return false;
     }
 }
