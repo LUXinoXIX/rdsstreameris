@@ -14,7 +14,8 @@ public sealed record UserIdentity(
     string DisplayName,
     string RdpUsername,   // meno pre RDP prihlásenie
     string? RdpDomain,
-    IReadOnlyList<string> Groups);
+    IReadOnlyList<string> Groups,
+    string? GivenName = null); // krstné meno do pozdravu; null = pozdrav bez mena
 
 public enum PasswordStatus { Ok, Invalid, Expired, MustChange, Locked, Disabled, Error }
 
@@ -40,6 +41,8 @@ public static class UserNameParser
         return (input, string.IsNullOrWhiteSpace(defaultDomain) ? null : defaultDomain, false);
     }
 
+    public static string? CleanGivenName(string? name) => string.IsNullOrWhiteSpace(name) ? null : name.Trim();
+
     /// <summary>Krátky názov skupiny: "EXAMPLE\APP-Word" → "APP-Word", "CN=APP-Word,OU=..." → "APP-Word".</summary>
     public static string ShortGroupName(string g)
     {
@@ -63,7 +66,7 @@ public sealed class WindowsPasswordVerifier(IOptions<PortalOptions> options, ILo
 {
     public string Name => "Windows";
 
-    public Task<PasswordResult> VerifyAsync(string username, string password, CancellationToken ct)
+    public async Task<PasswordResult> VerifyAsync(string username, string password, CancellationToken ct)
     {
         var (user, domain, isUpn) = UserNameParser.Parse(username, options.Value.DefaultDomain);
         if (!Native.LogonUser(user, isUpn ? null : (domain ?? "."), password, Native.LOGON32_LOGON_NETWORK, Native.LOGON32_PROVIDER_DEFAULT, out var token))
@@ -80,7 +83,7 @@ public sealed class WindowsPasswordVerifier(IOptions<PortalOptions> options, ILo
                 _ => PasswordStatus.Error
             };
             if (status == PasswordStatus.Error) log.LogWarning("LogonUser zlyhal s chybou {Error}: {Message}", err, new Win32Exception(err).Message);
-            return Task.FromResult(new PasswordResult(status, Message: status == PasswordStatus.Error ? new Win32Exception(err).Message : null));
+            return new PasswordResult(status, Message: status == PasswordStatus.Error ? new Win32Exception(err).Message : null);
         }
 
         try
@@ -96,13 +99,51 @@ public sealed class WindowsPasswordVerifier(IOptions<PortalOptions> options, ILo
             var bs = full.IndexOf('\\');
             var samDomain = bs > 0 ? full[..bs] : domain;
             var sam = bs > 0 ? full[(bs + 1)..] : user;
-            return Task.FromResult(new PasswordResult(PasswordStatus.Ok,
-                new UserIdentity(full, sam, sam, samDomain, groups.Distinct(StringComparer.OrdinalIgnoreCase).ToList())));
+            var givenName = await GivenNameAsync(identity.User?.Value, sam, samDomain, password, ct);
+            return new PasswordResult(PasswordStatus.Ok,
+                new UserIdentity(full, sam, sam, samDomain, groups.Distinct(StringComparer.OrdinalIgnoreCase).ToList(), givenName));
         }
         finally
         {
             Native.CloseHandle(token);
         }
+    }
+
+    private static readonly TimeSpan GivenNameTimeout = TimeSpan.FromSeconds(3);
+
+    /// <summary>
+    /// Krstné meno z AD (givenName) do pozdravu. Prihlásenie na ňom nezávisí: lokálny účet, nevyplnené
+    /// meno, chyba alebo pomalé AD vrátia null.
+    /// </summary>
+    private async Task<string?> GivenNameAsync(string? sid, string sam, string? domain, string password, CancellationToken ct)
+    {
+        if (sid == null || string.IsNullOrEmpty(domain) || string.Equals(domain, Environment.MachineName, StringComparison.OrdinalIgnoreCase)) return null;
+        try
+        {
+            // WaitAsync: pripojenie k nedostupnému radiču môže trvať dlhšie než Timeout spojenia.
+            return await Task.Run(() => ReadGivenName(sid, sam, domain, password), ct).WaitAsync(GivenNameTimeout, ct);
+        }
+        catch (Exception ex) when (ex is not OperationCanceledException)
+        {
+            log.LogWarning("Krstné meno sa z AD nepodarilo načítať, pozdrav bude bez mena: {Message}", ex.Message);
+            return null;
+        }
+    }
+
+    private static string? ReadGivenName(string sid, string sam, string domain, string password)
+    {
+        // Radič domény tohto servera; Kerberos/NTLM s podpisom a šifrovaním (port 389 bez SSL to vyžaduje).
+        using var conn = new LdapConnection(new LdapDirectoryIdentifier((string?)null, 389));
+        conn.SessionOptions.ProtocolVersion = 3;
+        conn.SessionOptions.ReferralChasing = ReferralChasingOptions.None;
+        conn.SessionOptions.Signing = true;
+        conn.SessionOptions.Sealing = true;
+        conn.AuthType = AuthType.Negotiate;
+        conn.Timeout = GivenNameTimeout;
+        conn.Bind(new NetworkCredential(sam, password, domain));
+        // Podľa SID, nie podľa mena: rovnaké prihlasovacie meno môže existovať aj v inej doméne.
+        var r = (SearchResponse)conn.SendRequest(new SearchRequest($"<SID={sid}>", "(objectClass=*)", SearchScope.Base, "givenName"));
+        return r.Entries.Count > 0 ? UserNameParser.CleanGivenName(LdapPasswordVerifier.Attr(r.Entries[0], "givenName")) : null;
     }
 
     public Task<string?> ChangePasswordAsync(string username, string oldPassword, string newPassword, CancellationToken ct)
@@ -173,7 +214,7 @@ public sealed class LdapPasswordVerifier(IOptions<PortalOptions> options, ILogge
             var filter = isUpn
                 ? $"(&(objectCategory=person)(userPrincipalName={Escape(user)}))"
                 : $"(&(objectCategory=person)(sAMAccountName={Escape(sam)}))";
-            var search = (SearchResponse)conn.SendRequest(new SearchRequest(o.BaseDn, filter, SearchScope.Subtree, "distinguishedName", "displayName", "sAMAccountName"));
+            var search = (SearchResponse)conn.SendRequest(new SearchRequest(o.BaseDn, filter, SearchScope.Subtree, "distinguishedName", "displayName", "givenName", "sAMAccountName"));
             if (search.Entries.Count == 0) return Task.FromResult(new PasswordResult(PasswordStatus.Error, Message: "Účet sa v AD nenašiel."));
             var entry = search.Entries[0];
             string dn = entry.DistinguishedName;
@@ -189,7 +230,8 @@ public sealed class LdapPasswordVerifier(IOptions<PortalOptions> options, ILogge
 
             string? netbios = domain ?? options.Value.DefaultDomain;
             return Task.FromResult(new PasswordResult(PasswordStatus.Ok,
-                new UserIdentity(netbios != null ? $"{netbios}\\{samName}" : samName, display, samName, netbios, groups)));
+                new UserIdentity(netbios != null ? $"{netbios}\\{samName}" : samName, display, samName, netbios, groups,
+                    UserNameParser.CleanGivenName(Attr(entry, "givenName")))));
         }
         catch (LdapException ex) when (ex.ErrorCode == 49)
         {
@@ -211,7 +253,7 @@ public sealed class LdapPasswordVerifier(IOptions<PortalOptions> options, ILogge
     public Task<string?> ChangePasswordAsync(string username, string oldPassword, string newPassword, CancellationToken ct) =>
         Task.FromResult<string?>("V režime LDAP portál heslo nemení. Zmeňte ho na doménovom PC (Ctrl+Alt+Del) alebo kontaktujte správcu.");
 
-    private static string? Attr(SearchResultEntry e, string name) =>
+    internal static string? Attr(SearchResultEntry e, string name) =>
         e.Attributes.Contains(name) && e.Attributes[name].Count > 0 ? e.Attributes[name][0]?.ToString() : null;
 
     internal static string Escape(string s)
@@ -242,7 +284,8 @@ public sealed class DemoPasswordVerifier(IOptions<PortalOptions> options) : IPas
     {
         var u = options.Value.DemoUsers.FirstOrDefault(x => string.Equals(x.Username, username.Trim(), StringComparison.OrdinalIgnoreCase));
         if (u == null || !CryptographicEquals(u.Password, password)) return Task.FromResult(new PasswordResult(PasswordStatus.Invalid));
-        return Task.FromResult(new PasswordResult(PasswordStatus.Ok, new UserIdentity(u.Username, u.Username, u.Username, options.Value.InitialSystem.RdpDomain, u.Groups)));
+        return Task.FromResult(new PasswordResult(PasswordStatus.Ok, new UserIdentity(u.Username, u.Username, u.Username, options.Value.InitialSystem.RdpDomain, u.Groups,
+            UserNameParser.CleanGivenName(u.GivenName))));
     }
 
     public Task<string?> ChangePasswordAsync(string username, string oldPassword, string newPassword, CancellationToken ct) =>

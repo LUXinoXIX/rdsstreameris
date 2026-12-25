@@ -9,6 +9,7 @@
     "typecheck": "tsc -b"
   },
   "dependencies": {
+    "@fontsource-variable/figtree": "^5.3.1",
     "guacamole-common-js": "^1.6.0",
     "qrcode": "^1.5.4",
     "react": "^19.3.1",

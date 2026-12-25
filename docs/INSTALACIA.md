@@ -98,7 +98,7 @@ k zariadeniam v lokálnej sieti – treba povoliť (alebo nastaviť politikou pr
   "Portal": {
     "AuthProvider": "Demo",
     "AdminGroups": ["RSX-Admins"],
-    "DemoUsers": [ { "Username": "admin", "Password": "Demo123!", "Groups": ["RSX-Admins"] } ],
+    "DemoUsers": [ { "Username": "admin", "Password": "Demo123!", "GivenName": "Jana", "Groups": ["RSX-Admins"] } ],
     "InitialSystem": { "RdpHost": "rds01.firma.example" }
   }
 }

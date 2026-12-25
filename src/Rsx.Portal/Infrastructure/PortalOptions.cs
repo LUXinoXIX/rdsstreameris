@@ -54,5 +54,7 @@ public sealed class DemoUser
 {
     public string Username { get; set; } = "";
     public string Password { get; set; } = "";
+    /// <summary>Krstné meno do pozdravu (nepovinné).</summary>
+    public string? GivenName { get; set; }
     public List<string> Groups { get; set; } = new();
 }

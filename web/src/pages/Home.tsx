@@ -2,14 +2,16 @@ import { useEffect, useMemo, useState } from 'react';
 import { Link } from 'react-router-dom';
 import { api, type AppTile, type Me } from '../lib/api';
 import { Logo } from '../lib/branding';
+import '@fontsource-variable/figtree';
+
+async function logout() {
+  await api.post('/api/auth/logout');
+  // ostatné karty (spustené aplikácie) sa hneď dozvedia o odhlásení
+  if (typeof BroadcastChannel !== 'undefined') { const ch = new BroadcastChannel('rsx-auth'); ch.postMessage('logout'); ch.close(); }
+  location.href = '/login';
+}
 
 export function Header({ me }: { me: Me | null }) {
-  const logout = async () => {
-    await api.post('/api/auth/logout');
-    // ostatné karty (spustené aplikácie) sa hneď dozvedia o odhlásení
-    if (typeof BroadcastChannel !== 'undefined') { const ch = new BroadcastChannel('rsx-auth'); ch.postMessage('logout'); ch.close(); }
-    location.href = '/login';
-  };
   return (
     <header className="topbar">
       <Link to="/" className="brand"><Logo height={30} /></Link>
@@ -36,6 +38,37 @@ export function openApp(app: Pick<AppTile, 'id' | 'native'>) {
   window.open(`/app/${encodeURIComponent(app.id)}`, `rsx-${app.id}`);
 }
 
+/** Text bez diakritiky a veľkosti písmen, aby „uctovnictvo“ našlo „Účtovníctvo“. */
+const plain = (s: string) => s.normalize('NFD').replace(/[\u0300-\u036f]/g, '').toLowerCase();
+
+function FavButton({ app, onToggle }: { app: AppTile; onToggle: (a: AppTile) => void }) {
+  return (
+    <button className={'fav' + (app.favorite ? ' on' : '')} aria-pressed={app.favorite} aria-label={`Obľúbené: ${app.name}`}
+      title={app.favorite ? 'Odobrať z obľúbených' : 'Pridať medzi obľúbené'} onClick={() => onToggle(app)}>
+      <svg aria-hidden="true" width="20" height="20" viewBox="0 0 24 24" strokeWidth="1.7" strokeLinejoin="round">
+        <path d="M12 3.5l2.6 5.4 5.9.8-4.3 4.1 1 5.9-5.2-2.8-5.2 2.8 1-5.9-4.3-4.1 5.9-.8z" />
+      </svg>
+    </button>
+  );
+}
+
+/** Aplikácia v menu: veľká karta (obľúbené) alebo riadok (zoznam všetkých). */
+function AppEntry({ app, big, onToggle }: { app: AppTile; big?: boolean; onToggle: (a: AppTile) => void }) {
+  return (
+    <div className={big ? 'app-card' : 'app-row'}>
+      <button className="app-open" onClick={() => openApp(app)} title={app.description ?? app.name}>
+        <AppIcon icon={app.icon} name={app.name} size={big ? 68 : 50} />
+        <span className="app-text">
+          <span className="app-name">{app.name}</span>
+          {app.description && <span className="app-desc">{app.description}</span>}
+          {app.native && <span className="app-native" title="Otvorí sa v RDP klientovi s presmerovaním čítačky kariet">Čítačka kariet</span>}
+        </span>
+      </button>
+      <FavButton app={app} onToggle={onToggle} />
+    </div>
+  );
+}
+
 export default function Home({ me }: { me: Me | null }) {
   const [apps, setApps] = useState<AppTile[] | null>(null);
   const [search, setSearch] = useState('');
@@ -44,49 +77,67 @@ export default function Home({ me }: { me: Me | null }) {
 
   useEffect(() => { api.get<AppTile[]>('/api/apps').then(setApps).catch((e) => setError(e.message)); }, []);
 
-  const categories = useMemo(() => [...new Set((apps ?? []).map((a) => a.category).filter(Boolean) as string[])].sort(), [apps]);
+  const categories = useMemo(() => [...new Set((apps ?? []).map((a) => a.category).filter(Boolean) as string[])].sort((a, b) => a.localeCompare(b, 'sk')), [apps]);
+  const query = plain(search.trim());
   const filtered = (apps ?? []).filter((a) =>
     (!category || a.category === category) &&
-    (!search || a.name.toLowerCase().includes(search.toLowerCase()) || a.description?.toLowerCase().includes(search.toLowerCase())));
-  const favorites = filtered.filter((a) => a.favorite);
+    (!query || plain(a.name).includes(query) || plain(a.description ?? '').includes(query)));
+  // Pri hľadaní alebo vybranej kategórii sa ukáže len jeden zoznam výsledkov.
+  const favorites = query || category ? [] : filtered.filter((a) => a.favorite);
 
   const toggleFav = async (a: AppTile) => {
-    await api.post(`/api/apps/${a.id}/favorite`, { favorite: !a.favorite });
-    setApps((list) => list?.map((x) => (x.id === a.id ? { ...x, favorite: !x.favorite } : x)) ?? null);
+    try {
+      await api.post(`/api/apps/${encodeURIComponent(a.id)}/favorite`, { favorite: !a.favorite });
+      setApps((list) => list?.map((x) => (x.id === a.id ? { ...x, favorite: !x.favorite } : x)) ?? null);
+    } catch (e) {
+      setError((e as Error).message);
+    }
   };
 
-  const Tile = ({ a }: { a: AppTile }) => (
-    <div className="tile" role="button" tabIndex={0} onClick={() => openApp(a)} onKeyDown={(e) => e.key === 'Enter' && openApp(a)} title={a.description ?? a.name}>
-      <button className={'fav' + (a.favorite ? ' on' : '')} aria-label="Obľúbené" onClick={(e) => { e.stopPropagation(); toggleFav(a); }}>★</button>
-      <AppIcon icon={a.icon} name={a.name} size={56} />
-      <div className="tile-name">{a.name}</div>
-      {a.native && <div className="badge" title="Otvorí sa v RDP klientovi s presmerovaním čítačky kariet">čítačka kariet</div>}
-    </div>
-  );
-
   return (
-    <div className="page">
-      <Header me={me} />
-      <main className="content">
-        <div className="toolbar">
-          <input className="search" placeholder="Hľadať aplikáciu…" value={search} onChange={(e) => setSearch(e.target.value)} autoFocus />
-          {categories.length > 0 && (
-            <div className="chips">
-              <button className={!category ? 'chip on' : 'chip'} onClick={() => setCategory(null)}>Všetky</button>
-              {categories.map((c) => <button key={c} className={category === c ? 'chip on' : 'chip'} onClick={() => setCategory(c)}>{c}</button>)}
-            </div>
-          )}
+    <div className="home">
+      <div className={'home-band' + (favorites.length > 0 ? ' with-favorites' : '')}>
+        <header className="home-top">
+          <Link to="/" className="home-brand"><Logo height={30} plate /></Link>
+          <div className="home-actions">
+            {me?.isAdmin && <Link to="/admin" className="home-action">Administrácia</Link>}
+            <button className="home-action" onClick={logout}>Odhlásiť</button>
+          </div>
+        </header>
+        <div className="home-hero">
+          <h1 title={me?.username}>Dobrý deň{me?.givenName ? `, ${me.givenName}` : ''}</h1>
+          <label className="home-search">
+            <svg aria-hidden="true" width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round">
+              <circle cx="11" cy="11" r="7" /><path d="M16.2 16.2L21 21" />
+            </svg>
+            <input type="search" aria-label="Hľadať aplikáciu" placeholder="Hľadať aplikáciu" value={search} onChange={(e) => setSearch(e.target.value)} autoFocus />
+          </label>
         </div>
+      </div>
+      <main className="home-main">
+        {favorites.length > 0 && (
+          <section className="home-favorites" aria-label="Obľúbené">
+            {favorites.map((a) => <AppEntry key={a.id} app={a} big onToggle={toggleFav} />)}
+          </section>
+        )}
         {error && <div className="notice error">{error}</div>}
         {apps && apps.length === 0 && <div className="empty">Nemáte pridelené žiadne aplikácie. Kontaktujte správcu.</div>}
-        {favorites.length > 0 && (
-          <>
-            <h3 className="section">Obľúbené</h3>
-            <div className="grid">{favorites.map((a) => <Tile key={a.id} a={a} />)}</div>
-            <h3 className="section">Všetky aplikácie</h3>
-          </>
+        {apps && apps.length > 0 && (
+          <section>
+            <div className="home-list-head">
+              <h2>{query ? 'Výsledky hľadania' : category ?? 'Všetky aplikácie'}</h2>
+              {categories.length > 0 && (
+                <div className="home-tabs" role="group" aria-label="Kategória">
+                  {[null, ...categories].map((c) => (
+                    <button key={c ?? ''} aria-pressed={category === c} onClick={() => setCategory(c)}>{c ?? 'Všetky'}</button>
+                  ))}
+                </div>
+              )}
+            </div>
+            <div className="home-list">{filtered.map((a) => <AppEntry key={a.id} app={a} onToggle={toggleFav} />)}</div>
+            {filtered.length === 0 && <div className="empty">Nič sme nenašli. Skúste iný názov alebo inú kategóriu.</div>}
+          </section>
         )}
-        <div className="grid">{filtered.map((a) => <Tile key={a.id} a={a} />)}</div>
       </main>
     </div>
   );
