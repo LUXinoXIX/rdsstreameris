@@ -33,6 +33,7 @@ public sealed class AuthService(
     public const string SessionClaim = "rsx:sid";
     public const string GroupClaim = "rsx:grp";
     public const string AdminClaim = "rsx:admin";
+    public const string FirstNameClaim = "rsx:first";
 
     private static readonly ConcurrentDictionary<string, Pending> PendingLogins = new();
     private static readonly ConcurrentDictionary<string, long> LastTotpStep = new();
@@ -213,6 +214,7 @@ public sealed class AuthService(
             new(SessionClaim, sid),
         };
         claims.AddRange(user.Groups.Select(g => new Claim(GroupClaim, g)));
+        if (user.GivenName != null) claims.Add(new Claim(FirstNameClaim, user.GivenName));
         if (isAdmin) claims.Add(new Claim(AdminClaim, "true"));
         await http.SignInAsync(Scheme, new ClaimsPrincipal(new ClaimsIdentity(claims, Scheme)));
         db.Audit(user.Username, ClientIp(http), "login.ok", method + (isAdmin ? " (admin)" : ""));

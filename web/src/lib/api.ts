@@ -51,6 +51,8 @@ export interface PublicConfig {
 export interface Me {
   username: string;
   displayName: string;
+  /** Krstné meno do pozdravu; chýba, ak ho AD nemá. */
+  givenName?: string | null;
   isAdmin: boolean;
   groups: string[];
 }

@@ -105,7 +105,7 @@ export default function Home({ me }: { me: Me | null }) {
           </div>
         </header>
         <div className="home-hero">
-          <h1 title={me?.username}>Dobrý deň{me?.displayName ? `, ${me.displayName}` : ''}</h1>
+          <h1 title={me?.username}>Dobrý deň{me?.givenName ? `, ${me.givenName}` : ''}</h1>
           <label className="home-search">
             <svg aria-hidden="true" width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round">
               <circle cx="11" cy="11" r="7" /><path d="M16.2 16.2L21 21" />

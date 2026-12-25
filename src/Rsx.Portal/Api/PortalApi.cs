@@ -117,6 +117,7 @@ public static class PortalApi
         {
             username = u.Identity!.Name,
             displayName = u.FindFirstValue(ClaimTypes.GivenName),
+            givenName = u.FindFirstValue(AuthService.FirstNameClaim),
             isAdmin = u.IsPortalAdmin(),
             groups = u.PortalGroups(),
         }));
